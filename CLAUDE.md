@@ -15,7 +15,10 @@ swift build
 # Release build
 swift build -c release
 
-# Create .app bundle (release by default, runs codesign --sign -)
+# One-time: create the stable code-signing certificate (see below)
+./create-signing-cert.sh
+
+# Create .app bundle (release by default; signs with "Natify Self-Signed")
 ./build.sh
 
 # Create debug .app bundle
@@ -23,13 +26,45 @@ swift build -c release
 
 # Run the app bundle
 open .build/Natify.app
+
+# Run the test suite
+./run-tests.sh
 ```
 
-There are no tests.
+`./build.sh` runs the test suite before bundling and aborts if it fails; set
+`SKIP_TESTS=1` to bypass.
+
+`./build.sh` signs the bundle with the **`Natify Self-Signed`** code-signing
+identity created by `./create-signing-cert.sh` (run once). A stable signature
+gives the binary a constant identity, so the macOS Accessibility (TCC) grant
+persists across rebuilds. If the identity is missing, `build.sh` warns and falls
+back to an ad-hoc signature — which changes every build and makes macOS
+re-prompt for Accessibility access after each rebuild. When a grant does go
+stale, Settings has a **Reset Permission** button (runs `tccutil reset` and
+re-requests) as the manual escape hatch.
+
+## Tests
+
+Tests use **Swift Testing** (`import Testing`) and live in
+`Tests/NatifyCoreTests/`, covering the pure logic extracted into `NatifyCore`
+(`TextSplice`, `TextPreview`, `AXErrorName`) and `APIService` (request/response
+via a `MockURLProtocol`-backed `URLSession` injected through `APIService(session:)`).
+
+Always run them with **`./run-tests.sh`**, not bare `swift test`: this machine
+has only the Command Line Tools (no full Xcode), and `swift test` can't locate
+the bundled Swift Testing framework / its `lib_TestingInterop.dylib` on its own.
+The wrapper derives those dirs from `xcode-select -p` and adds the needed `-F` /
+`-rpath` flags (a no-op where `swift test` already works).
 
 ## Architecture
 
-All source is in `Sources/Natify/`. Every major object is a singleton (`shared`).
+The package has three targets (`Package.swift`): a **`NatifyCore`** library
+(`Sources/NatifyCore/`) holding all app logic, a thin **`Natify`** executable
+(`Sources/Natify/App.swift`, the `@main` entry + `AppDelegate`) that imports it,
+and the **`NatifyCoreTests`** test target. The existing targets are pinned to
+Swift 5 language mode. Every major object is a singleton (`shared`); the three
+the executable needs (`AccessibilityManager`, `MenuBarController`,
+`HotkeyManager`) are `public`, the rest stay `internal`.
 
 **Startup flow** (`App.swift`): `AppDelegate` initialises `MenuBarController` and checks Accessibility permission. If not granted, it prompts the user and polls every 1 second until TCC grants it — no relaunch required, the event tap picks it up live.
 
@@ -39,7 +74,7 @@ All source is in `Sources/Natify/`. Every major object is a singleton (`shared`)
 
 **API** (`APIService.swift`): OpenAI-compatible chat completions. The `endpoint`, `model`, and `apiKey` are hardcoded constants in the `Constants` enum (Groq, `openai/gpt-oss-20b`) and are not user-configurable. Only `prompt` comes from `UserDefaults`.
 
-**Settings** (`SettingsView.swift`): SwiftUI form hosted in a plain `NSWindow` via `SettingsWindowController`. `ShortcutHostingView` subclasses `NSHostingView` to forward `⌘X/C/V/A/Z` into SwiftUI text fields (SwiftUI on macOS doesn't handle these by default in an `NSHostingView`). `ShortcutRecorder` uses a local `NSEvent` monitor to capture one key combination and saves it to `@AppStorage`.
+**Settings** (`SettingsView.swift`): SwiftUI form hosted in a plain `NSWindow` via `SettingsWindowController`. `ShortcutHostingView` subclasses `NSHostingView` to forward `⌘X/C/V/A/Z` into SwiftUI text fields (SwiftUI on macOS doesn't handle these by default in an `NSHostingView`). `ShortcutRecorder` uses a local `NSEvent` monitor to capture one key combination and saves it to `@AppStorage`. An **Accessibility** section shows a live green/red trust indicator driven by `PermissionState` (an `ObservableObject` that polls `AccessibilityManager.checkPermissions()` on a 1s timer while the window is open and re-arms the hotkey on a false→true transition), plus **Open Accessibility Settings…** (`openAccessibilitySettings()`) and **Reset Permission** (`resetPermission()` → `tccutil reset` + re-prompt) buttons.
 
 ## Settings storage
 
@@ -55,5 +90,5 @@ All source is in `Sources/Natify/`. Every major object is a singleton (`shared`)
 ## Requirements
 
 - macOS 13+, arm64 (Swift Package Manager, no Xcode project file)
-- Accessibility permission is required at runtime; the app prompts and polls until granted
+- Accessibility permission is required at runtime; the app prompts and polls until granted. Build with the stable `Natify Self-Signed` identity (`./create-signing-cert.sh`) so the grant survives rebuilds; otherwise the ad-hoc fallback forces a re-grant each build.
 - No sandboxing — the `CGEvent` tap and Accessibility API require an un-sandboxed process

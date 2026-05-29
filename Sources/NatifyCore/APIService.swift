@@ -1,6 +1,7 @@
 import Foundation
 
 enum Constants {
+    static let bundleIdentifier = "com.marian.natify"
     static let endpoint = "https://api.groq.com/openai/v1/chat/completions"
     static let model = "openai/gpt-oss-20b"
     static let apiKey = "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"
@@ -26,12 +27,12 @@ struct ChatCompletionResponse: Codable {
     }
 }
 
-enum APIError: LocalizedError {
+public enum APIError: LocalizedError, Equatable {
     case invalidResponse
     case httpError(Int)
     case noContent
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .invalidResponse: return "Invalid response from API"
         case .httpError(let code): return "HTTP error \(code)"
@@ -40,10 +41,16 @@ enum APIError: LocalizedError {
     }
 }
 
-class APIService {
-    static let shared = APIService()
+public final class APIService {
+    public static let shared = APIService()
 
-    func natify(_ text: String, completion: @escaping (Result<String, Error>) -> Void) {
+    private let session: URLSession
+
+    public init(session: URLSession = .shared) {
+        self.session = session
+    }
+
+    public func natify(_ text: String, completion: @escaping (Result<String, Error>) -> Void) {
         let endpoint = Constants.endpoint
         let model = Constants.model
         let prompt = UserDefaults.standard.string(forKey: "prompt") ?? Constants.prompt
@@ -75,7 +82,7 @@ class APIService {
             return
         }
 
-        URLSession.shared.dataTask(with: request) { data, response, error in
+        session.dataTask(with: request) { data, response, error in
             if let error {
                 completion(.failure(error))
                 return

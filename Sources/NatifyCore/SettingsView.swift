@@ -2,14 +2,62 @@ import SwiftUI
 import AppKit
 import Carbon
 
+/// Polls Accessibility trust on a timer while the Settings window is open so the
+/// indicator reflects grants made in System Settings without a relaunch. Mirrors
+/// the launch-time polling in `AppDelegate` and re-arms the hotkey the moment
+/// trust is (re)granted — needed after a Reset, which kills the live event tap.
+final class PermissionState: ObservableObject {
+    @Published var isTrusted = AccessibilityManager.shared.checkPermissions()
+    private var timer: Timer?
+
+    func start() {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let trusted = AccessibilityManager.shared.checkPermissions()
+            guard trusted != self.isTrusted else { return }
+            self.isTrusted = trusted
+            if trusted { HotkeyManager.shared.register() }
+        }
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+    }
+}
+
 struct SettingsView: View {
     @AppStorage("prompt") private var prompt = Constants.prompt
 
     @AppStorage("shortcutKeyCode") private var keyCode = 3
     @AppStorage("shortcutModifierRaw") private var modifierRaw = 524_288
 
+    @StateObject private var permission = PermissionState()
+
     var body: some View {
         Form {
+            Section("Accessibility") {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(permission.isTrusted ? Color.green : Color.red)
+                        .frame(width: 10, height: 10)
+                    Text(permission.isTrusted ? "Accessibility access granted" : "Accessibility access required")
+                    Spacer()
+                    if !permission.isTrusted {
+                        Button("Open Accessibility Settings…") {
+                            AccessibilityManager.shared.openAccessibilitySettings()
+                        }
+                    }
+                    Button("Reset Permission") {
+                        AccessibilityManager.shared.resetPermission()
+                    }
+                }
+                Text("If the toggle is already on but this stays red, click Reset Permission (or remove Natify from the list and add it again).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Keyboard Shortcut") {
                 HStack {
                     Text("Shortcut:")
@@ -24,7 +72,9 @@ struct SettingsView: View {
             }
         }
         .padding()
-        .frame(width: 520, height: 340)
+        .frame(width: 520, height: 440)
+        .onAppear { permission.start() }
+        .onDisappear { permission.stop() }
         .onChange(of: keyCode) { _ in
             HotkeyManager.shared.updateShortcut(keyCode: keyCode, modifierRaw: modifierRaw)
         }
@@ -203,7 +253,7 @@ class SettingsWindowController: NSWindowController {
 
     private init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 340),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 440),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false

@@ -1,4 +1,5 @@
 import AppKit
+import NatifyCore
 
 @main
 struct NatifyApp {

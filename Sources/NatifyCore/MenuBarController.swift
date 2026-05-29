@@ -1,7 +1,7 @@
 import AppKit
 
-class MenuBarController {
-    static let shared = MenuBarController()
+public class MenuBarController {
+    public static let shared = MenuBarController()
     private let statusItem: NSStatusItem
 
     private init() {
@@ -37,6 +37,14 @@ class MenuBarController {
         settingsItem.target = self
         menu.addItem(settingsItem)
 
+        let logItem = NSMenuItem(
+            title: "Show Log...",
+            action: #selector(openLog),
+            keyEquivalent: "l"
+        )
+        logItem.target = self
+        menu.addItem(logItem)
+
         menu.addItem(NSMenuItem.separator())
 
         let quitItem = NSMenuItem(
@@ -56,5 +64,9 @@ class MenuBarController {
 
     @objc private func openSettings() {
         SettingsWindowController.shared.show()
+    }
+
+    @objc private func openLog() {
+        LogWindowController.shared.show()
     }
 }
