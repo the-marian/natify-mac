@@ -263,21 +263,38 @@ public class AccessibilityManager {
         }
     }
 
-    /// Posts a Cmd-modified key down/up pair via a session-level `CGEvent`.
+    /// Posts a Cmd-modified keystroke (e.g. ⌘C / ⌘V) via a session-level `CGEvent`.
     ///
     /// The trigger hotkey (e.g. ⌥F) means the user is usually still holding ⌥ when
     /// this runs. macOS merges those held hardware modifiers into our synthetic
     /// event, so ⌘C would actually arrive as ⌥⌘C and do nothing. We therefore wait
     /// for the modifier keys to be released first, then send with clean flags.
+    ///
+    /// We bracket the letter with an explicit Command key-down/up rather than just
+    /// stamping `.maskCommand` on the letter events. A bare letter-up still carrying
+    /// `.maskCommand` leaves the Command modifier *asserted* in
+    /// `.combinedSessionState` (nothing ever posts a Command release), so the next
+    /// `waitForModifierKeysReleased` reads that phantom Command as "held" and spins
+    /// out its whole timeout. The trailing Command key-up with empty flags clears it.
     private func sendCommandKey(_ keyCode: CGKeyCode) {
         waitForModifierKeysReleased()
         let source = CGEventSource(stateID: .combinedSessionState)
-        let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true)
-        let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
-        down?.flags = .maskCommand
-        up?.flags = .maskCommand
-        down?.post(tap: .cgSessionEventTap)
-        up?.post(tap: .cgSessionEventTap)
+        let cmd = CGKeyCode(kVK_Command)
+
+        let cmdDown = CGEvent(keyboardEventSource: source, virtualKey: cmd, keyDown: true)
+        let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true)
+        let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
+        let cmdUp = CGEvent(keyboardEventSource: source, virtualKey: cmd, keyDown: false)
+
+        cmdDown?.flags = .maskCommand
+        keyDown?.flags = .maskCommand
+        keyUp?.flags = .maskCommand
+        cmdUp?.flags = []   // Command released — leaves the session modifier state clean.
+
+        cmdDown?.post(tap: .cgSessionEventTap)
+        keyDown?.post(tap: .cgSessionEventTap)
+        keyUp?.post(tap: .cgSessionEventTap)
+        cmdUp?.post(tap: .cgSessionEventTap)
     }
 
     /// Blocks (briefly) until no command/option/control/shift key is physically
