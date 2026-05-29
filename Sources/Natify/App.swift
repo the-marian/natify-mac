@@ -18,13 +18,21 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         _ = MenuBarController.shared
 
         // The event tap can only be created once the process is trusted for
-        // Accessibility. Register immediately if it already is; otherwise prompt and
-        // poll until permission is granted (TCC grants apply without relaunch, but only
-        // a retry picks them up).
+        // Accessibility. Register immediately if it already is; otherwise clear any
+        // stale TCC grant and re-prompt, then poll until permission is granted (TCC
+        // grants apply without relaunch, but only a retry picks them up).
+        //
+        // We reset rather than just prompt because an ad-hoc rebuild changes the
+        // binary's code signature, leaving a TCC entry that still shows enabled in
+        // System Settings but no longer matches the running binary — so the toggle
+        // looks on yet `checkPermissions()` returns false and a bare re-prompt does
+        // nothing. `resetPermission()` removes that entry (and re-prompts), which is
+        // what the Settings "Reset Permission" button does. When there is no entry
+        // (first launch) the reset is a harmless no-op before the prompt.
         if AccessibilityManager.shared.checkPermissions() {
             HotkeyManager.shared.register()
         } else {
-            AccessibilityManager.shared.requestPermissions()
+            AccessibilityManager.shared.resetPermission()
             startPermissionPolling()
         }
     }
