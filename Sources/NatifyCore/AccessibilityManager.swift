@@ -186,7 +186,11 @@ public class AccessibilityManager {
 
         sendCommandKey(CGKeyCode(kVK_ANSI_C))
 
-        // Poll briefly for the target app to write the copied text.
+        // Poll for the target app to write the copied text. A tight 2 ms cadence
+        // means we detect the write almost as soon as the app posts it, instead of
+        // sitting out up to a full coarse interval — the poll granularity is pure
+        // added latency on the Chrome/Electron ⌘C path. The spin is bounded by the
+        // 400 ms deadline and only runs for the handful of ms the copy takes.
         var copied: String?
         let deadline = Date().addingTimeInterval(0.4)
         while Date() < deadline {
@@ -194,7 +198,7 @@ public class AccessibilityManager {
                 copied = pasteboard.string(forType: .string)
                 break
             }
-            usleep(15_000) // 15 ms
+            usleep(2_000) // 2 ms
         }
 
         if copied == nil {
@@ -275,26 +279,16 @@ public class AccessibilityManager {
     /// `.maskCommand` leaves the Command modifier *asserted* in
     /// `.combinedSessionState` (nothing ever posts a Command release), so the next
     /// `waitForModifierKeysReleased` reads that phantom Command as "held" and spins
-    /// out its whole timeout. The trailing Command key-up with empty flags clears it.
+    /// out its whole timeout. `CommandKeystroke` builds the balanced sequence whose
+    /// final event clears the flags; see it (and `CommandKeystrokeTests`) for why.
     private func sendCommandKey(_ keyCode: CGKeyCode) {
         waitForModifierKeysReleased()
         let source = CGEventSource(stateID: .combinedSessionState)
-        let cmd = CGKeyCode(kVK_Command)
-
-        let cmdDown = CGEvent(keyboardEventSource: source, virtualKey: cmd, keyDown: true)
-        let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true)
-        let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
-        let cmdUp = CGEvent(keyboardEventSource: source, virtualKey: cmd, keyDown: false)
-
-        cmdDown?.flags = .maskCommand
-        keyDown?.flags = .maskCommand
-        keyUp?.flags = .maskCommand
-        cmdUp?.flags = []   // Command released — leaves the session modifier state clean.
-
-        cmdDown?.post(tap: .cgSessionEventTap)
-        keyDown?.post(tap: .cgSessionEventTap)
-        keyUp?.post(tap: .cgSessionEventTap)
-        cmdUp?.post(tap: .cgSessionEventTap)
+        for event in CommandKeystroke.events(for: keyCode) {
+            let cgEvent = CGEvent(keyboardEventSource: source, virtualKey: event.keyCode, keyDown: event.keyDown)
+            cgEvent?.flags = event.flags
+            cgEvent?.post(tap: .cgSessionEventTap)
+        }
     }
 
     /// Blocks (briefly) until no command/option/control/shift key is physically

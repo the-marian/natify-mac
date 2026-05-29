@@ -15,7 +15,7 @@ enum ModifierGate {
     /// Returns true if the modifiers cleared, false if it timed out.
     static func waitUntilClear(
         timeout: TimeInterval,
-        poll: TimeInterval = 0.01,
+        poll: TimeInterval = 0.002,
         now: () -> Date = Date.init,
         sleep: (UInt32) -> Void = { usleep($0) },
         isHeld: () -> Bool
