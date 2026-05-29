@@ -44,16 +44,19 @@ public class AccessibilityManager {
     }
 
     func natifySelectedText() {
+        // Stamp the trigger instant here, before the thread hop, so the end-to-end
+        // latency we report covers the user's full wait from keypress to text write.
+        let triggeredAt = Date()
         // Run off the main thread. The body may briefly block while waiting for the
         // trigger modifiers to be released; blocking the main thread would freeze
         // the hotkey event tap (it lives on the main run loop), which lets the
         // held-down ⌥F auto-repeat leak through to the app as stray "ƒ" characters.
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.performNatify()
+            self?.performNatify(triggeredAt: triggeredAt)
         }
     }
 
-    private func performNatify() {
+    private func performNatify(triggeredAt: Date) {
         logEvent("Hotkey fired — natifySelectedText()")
 
         guard checkPermissions() else {
@@ -119,23 +122,34 @@ public class AccessibilityManager {
         let strategy = WriteStrategy.choose(hasUsableAXElement: axElement != nil,
                                             isChromium: isChromium)
 
+        let apiStart = Date()
         APIService.shared.natify(selectedText) { [weak self] result in
+            let apiMs = Date().timeIntervalSince(apiStart) * 1000
             DispatchQueue.main.async {
                 switch result {
                 case .success(let natifiedText):
-                    logEvent("✓ API returned (\(natifiedText.count) chars): \"\(TextPreview.format(natifiedText))\"")
+                    logEvent("✓ API returned (\(natifiedText.count) chars) in \(Self.ms(apiMs)): \"\(TextPreview.format(natifiedText))\"")
                     switch strategy {
                     case .nativeAX where axElement != nil:
                         self?.replaceText(in: axElement!, with: natifiedText)
                     default:
                         self?.replaceViaPaste(natifiedText)
                     }
+                    let e2eMs = Date().timeIntervalSince(triggeredAt) * 1000
+                    logEvent("⏱ Latency — e2e \(Self.ms(e2eMs)) (Groq API \(Self.ms(apiMs)), local \(Self.ms(e2eMs - apiMs)))")
                 case .failure(let error):
-                    logEvent("✗ API failed: \(error.localizedDescription)")
+                    logEvent("✗ API failed after \(Self.ms(apiMs)): \(error.localizedDescription)")
                     NSSound.beep()
                 }
             }
         }
+    }
+
+    /// Formats a millisecond duration for the log: "842 ms" or "1.23 s".
+    private static func ms(_ value: Double) -> String {
+        value >= 1000
+            ? String(format: "%.2f s", value / 1000)
+            : String(format: "%.0f ms", value)
     }
 
     private func frontmostApp() -> AXUIElement? {
@@ -268,20 +282,24 @@ public class AccessibilityManager {
 
     /// Blocks (briefly) until no command/option/control/shift key is physically
     /// held, so synthetic ⌘-keystrokes aren't contaminated by the trigger hotkey.
-    private func waitForModifierKeysReleased(timeout: TimeInterval = 1.0) {
-        let tracked: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
-        guard !NSEvent.modifierFlags.intersection(tracked).isEmpty else { return }
+    ///
+    /// Reads the live hardware modifier state via `CGEventSource.flagsState`, not
+    /// `NSEvent.modifierFlags`: the latter only refreshes as the main thread
+    /// processes events, so when this runs on a blocked main thread (the paste path
+    /// dispatches the write to `DispatchQueue.main`) it stays frozen with the
+    /// trigger's modifiers "held" and we spin out the full timeout. `flagsState`
+    /// queries the window server directly, independent of any run loop.
+    private func waitForModifierKeysReleased(timeout: TimeInterval = 0.25) {
+        let tracked: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
+        let isHeld = { !CGEventSource.flagsState(.combinedSessionState).intersection(tracked).isEmpty }
+        guard isHeld() else { return }
 
         logEvent("• Waiting for modifier keys to be released before synthesising keystroke…")
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if NSEvent.modifierFlags.intersection(tracked).isEmpty {
-                logEvent("✓ Modifiers released.")
-                return
-            }
-            usleep(10_000) // 10 ms
+        if ModifierGate.waitUntilClear(timeout: timeout, isHeld: isHeld) {
+            logEvent("✓ Modifiers released.")
+        } else {
+            logEvent("• Modifiers still held after \(Int(timeout * 1000)) ms — sending anyway (may not register).")
         }
-        logEvent("• Modifiers still held after \(Int(timeout * 1000)) ms — sending anyway (may not register).")
     }
 
     private func replaceViaFullValue(element: AXUIElement, newText: String) {
