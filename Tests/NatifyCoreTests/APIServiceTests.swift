@@ -90,6 +90,64 @@ struct APIServiceTests {
         #expect((error as? URLError)?.code == .notConnectedToInternet)
     }
 
+    @Test("A refusal is retried once, and the retry's content is used when it succeeds")
+    func refusalRetriesAndUsesGoodOutput() async {
+        nonisolated(unsafe) var calls = 0
+        MockURLProtocol.handler = { request in
+            calls += 1
+            let content = calls == 1 ? "I'm sorry, but I can't comply with that." : "rewritten text"
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200,
+                                           httpVersion: nil, headerFields: nil)!
+            let body = #"{"choices":[{"message":{"role":"assistant","content":"\#(content)"}}]}"#
+            return (response, Data(body.utf8))
+        }
+        defer { MockURLProtocol.handler = nil }
+
+        let service = APIService(session: MockURLProtocol.makeSession())
+        let result = await natify(service, "original input")
+
+        #expect(calls == 2)
+        #expect((try? result.get()) == "rewritten text")
+    }
+
+    @Test("A persistent refusal falls back to the original text after one retry")
+    func persistentRefusalReturnsOriginal() async {
+        nonisolated(unsafe) var calls = 0
+        MockURLProtocol.handler = { request in
+            calls += 1
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200,
+                                           httpVersion: nil, headerFields: nil)!
+            let body = #"{"choices":[{"message":{"role":"assistant","content":"I'm sorry, but I can't comply."}}]}"#
+            return (response, Data(body.utf8))
+        }
+        defer { MockURLProtocol.handler = nil }
+
+        let service = APIService(session: MockURLProtocol.makeSession())
+        let result = await natify(service, "original input")
+
+        #expect(calls == 2) // one retry only, no more
+        #expect((try? result.get()) == "original input")
+    }
+
+    @Test("A non-refusal response is returned without any retry")
+    func goodOutputDoesNotRetry() async {
+        nonisolated(unsafe) var calls = 0
+        MockURLProtocol.handler = { request in
+            calls += 1
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200,
+                                           httpVersion: nil, headerFields: nil)!
+            let body = #"{"choices":[{"message":{"role":"assistant","content":"rewritten text"}}]}"#
+            return (response, Data(body.utf8))
+        }
+        defer { MockURLProtocol.handler = nil }
+
+        let service = APIService(session: MockURLProtocol.makeSession())
+        let result = await natify(service, "input")
+
+        #expect(calls == 1)
+        #expect((try? result.get()) == "rewritten text")
+    }
+
     @Test("The outgoing request has the right URL, method, headers, and body shape")
     func requestIsWellFormed() async throws {
         // Capture the request the service sends.

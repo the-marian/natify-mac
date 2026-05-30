@@ -51,6 +51,32 @@ public final class APIService {
     }
 
     public func natify(_ text: String, completion: @escaping (Result<String, Error>) -> Void) {
+        sendRequest(text) { [weak self] result in
+            // On a refusal, retry once. If it still refuses, keep the user's
+            // original text rather than pasting the refusal boilerplate over it.
+            guard case .success(let output) = result,
+                  RefusalDetector.looksLikeRefusal(output) else {
+                completion(result)
+                return
+            }
+
+            guard let self else {
+                completion(.success(text))
+                return
+            }
+
+            self.sendRequest(text) { retryResult in
+                if case .success(let retryOutput) = retryResult,
+                   !RefusalDetector.looksLikeRefusal(retryOutput) {
+                    completion(.success(retryOutput))
+                } else {
+                    completion(.success(text))
+                }
+            }
+        }
+    }
+
+    private func sendRequest(_ text: String, completion: @escaping (Result<String, Error>) -> Void) {
         let endpoint = Constants.endpoint
         let model = Constants.model
         let prompt = UserDefaults.standard.string(forKey: "prompt") ?? Constants.prompt
