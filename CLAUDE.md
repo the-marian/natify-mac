@@ -24,6 +24,9 @@ swift build -c release
 # Create debug .app bundle
 ./build.sh debug
 
+# Create a build shareable with other Macs (ad-hoc signature, no hardened runtime)
+ADHOC=1 ./build.sh
+
 # Run the app bundle
 open .build/Natify.app
 
@@ -42,6 +45,21 @@ back to an ad-hoc signature — which changes every build and makes macOS
 re-prompt for Accessibility access after each rebuild. When a grant does go
 stale, Settings has a **Reset Permission** button (runs `tccutil reset` and
 re-requests) as the manual escape hatch.
+
+`ADHOC=1 ./build.sh` produces a bundle for *other* Macs and packages it as
+`.build/Natify.zip` via `ditto`. The `Natify Self-Signed` identity only exists in
+this keychain, and with the hardened runtime (`--options runtime`) macOS rejects
+the launch on any other machine with `RBSRequestErrorDomain Code=5 "Launch
+failed"` (POSIX 111 / "Launchd job spawn failed"). The ad-hoc mode signs with
+`--sign -` and drops the hardened runtime, so the signature validates everywhere.
+Two things still bite recipients: (1) the **executable bit** on
+`Contents/MacOS/Natify` gets stripped by plain zips / chat apps / cloud
+downloads, which *also* produces the error-111 spawn failure — `ditto` packaging
+avoids it, and `chmod +x` restores it; (2) the **quarantine** attribute, cleared
+with `xattr -cr /Applications/Natify.app`. After that they grant Accessibility
+manually. (Warning-free distribution requires a Developer ID cert + notarization,
+which this repo does not set up.) See `INSTALL.md` for the recipient-facing
+steps.
 
 ## Tests
 
