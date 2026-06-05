@@ -47,6 +47,26 @@ public enum RichText {
     private static let literalMarkerPrefix = try! NSRegularExpression(
         pattern: #"^\t+(?:(?:[•◦▪‣⁃○●·∙]|\d+[.)]|[A-Za-z][.)])\t+)+"#)
 
+    /// True when any line of the *plain* text begins with the literal tab-delimited
+    /// list-marker prefix Apple Notes bakes into a copied list line (see
+    /// `literalMarkerPrefix`). Used to tell that case apart from ordinary plain text:
+    /// the markers must be stripped (via the normalized attributed string) before the
+    /// LLM sees them, whereas ordinary text should be sent verbatim so its exact
+    /// whitespace — blank lines an HTML round-trip would otherwise collapse — survives.
+    /// The leading-tab anchor keeps it from firing on typed lists like "1. Buy milk".
+    public static func hasLiteralMarkers(in plain: String) -> Bool {
+        let ns = plain as NSString
+        var found = false
+        ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length),
+                               options: .byParagraphs) { _, range, _, stop in
+            if literalMarkerPrefix.firstMatch(in: plain, options: [.anchored], range: range) != nil {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+
     /// Collapses any paragraph carrying more than one `NSTextList` down to its
     /// innermost level, so a spuriously nested list (Apple Notes' single-item copy)
     /// renders one marker instead of stacked ones. Paragraphs with zero or one list

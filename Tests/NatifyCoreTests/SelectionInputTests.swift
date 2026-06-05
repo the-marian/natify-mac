@@ -34,6 +34,24 @@ struct SelectionInputTests {
         #expect(resolved.attributedToPreserve == nil)
     }
 
+    @Test("Ordinary prose: raw plain text is used so blank lines survive the HTML round-trip")
+    func ordinaryProsePreservesBlankLines() {
+        // An Electron/web editor's clipboard HTML round-trips through an attributed
+        // string that collapses the empty paragraphs, so attr.string loses the blank
+        // lines. The raw plain string still has them — and must be what we send.
+        let rawPlain = "hey how are you?\n\n\nI have a question\n\n\n1.what are these?"
+        let collapsed = NSAttributedString(string: "hey how are you?\nI have a question\n1.what are these?")
+
+        let resolved = SelectionInput.resolve(rawPlain: rawPlain, attributed: collapsed)
+
+        // Raw text wins: the blank-line separation between paragraphs is preserved.
+        #expect(resolved.plain == rawPlain)
+        #expect(resolved.plain.contains("\n\n\n"))
+        // No formatting, and a typed "1." list (no leading tab) is not a Notes marker,
+        // so nothing is preserved on write-back and the raw text is left untouched.
+        #expect(resolved.attributedToPreserve == nil)
+    }
+
     @Test("Formatted attributed capture: clean attr.string is the input and formatting is preserved")
     func formattedIsPreserved() {
         let attr = NSMutableAttributedString(string: "buy milk")

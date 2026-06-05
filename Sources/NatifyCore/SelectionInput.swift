@@ -5,25 +5,25 @@ import AppKit
 ///
 /// Two independent decisions, often conflated:
 ///
-///  * **What plain text the LLM sees.** When an attributed flavour was captured, its
-///    text is *always* the canonical input — `readAttributedString` already ran it
-///    through `RichText.normalizedForEditing`, stripping the literal list markers
-///    Apple Notes bakes into a copied line (`"\t•\t\t3.\t…"`). The raw pasteboard
-///    `.string` still carries those markers; sending them to the LLM and pasting them
-///    back doubles them on top of the list's own auto-marker (the "3. • 3."
-///    corruption). Falls back to the raw plain string only when no attributed flavour
-///    was offered.
-///
 ///  * **Whether to keep formatting on write-back.** Only when the selection carried
-///    *meaningful* formatting (`RichFormatting.hasMeaningful`). Pasting RTF for
-///    otherwise-plain text would needlessly restyle it, so plain text keeps the proven
-///    plain write paths even though its (clean) attributed text is still used as input.
+///    *meaningful* formatting (`RichFormatting.hasMeaningful`: list, bold/italic,
+///    underline, strikethrough, link). Pasting RTF for otherwise-plain text would
+///    needlessly restyle it, so plain text keeps the proven plain write paths.
 ///
-/// The crucial case the split fixes: a single Notes list item has its marker as
-/// literal text with *no* real `NSTextList`, so `hasMeaningful` is false — yet its
-/// text must still be the marker-stripped version. Gating the input on
-/// `hasMeaningful` (the old behaviour) discarded the clean text and reintroduced the
-/// corruption for exactly the lists this whole pipeline exists to protect.
+///  * **What plain text the LLM sees.** Three cases:
+///    - Formatting is being preserved → use the attributed string's text, so the
+///      write-back attribute transfer (which diffs against `attributed.string`) lines
+///      up with what the LLM edited.
+///    - No formatting, but the raw text carries the literal tab-delimited list markers
+///      Apple Notes bakes into a copied single item (`"\t•\t\t3.\t…"`) → use the
+///      *normalized* attributed text, which `RichText.normalizedForEditing` already
+///      stripped of those markers. Sending them to the LLM and pasting them back
+///      doubles them on top of the list's own auto-marker (the "3. • 3." corruption);
+///      that case is a single line, so there are no blank lines to lose.
+///    - No formatting, ordinary text → use the **raw** pasteboard plain string, so its
+///      exact whitespace survives. The HTML→attributed round-trip an Electron/web
+///      editor's clipboard goes through collapses empty paragraphs, silently dropping
+///      the blank lines between paragraphs; the raw string keeps them intact.
 enum SelectionInput {
     /// The text to send to the LLM, plus the attributed string to re-apply on
     /// write-back (nil when there's no formatting worth preserving).
@@ -36,7 +36,12 @@ enum SelectionInput {
         guard let attributed else {
             return Resolved(plain: rawPlain, attributedToPreserve: nil)
         }
-        return Resolved(plain: attributed.string,
-                        attributedToPreserve: RichFormatting.hasMeaningful(attributed) ? attributed : nil)
+        if RichFormatting.hasMeaningful(attributed) {
+            return Resolved(plain: attributed.string, attributedToPreserve: attributed)
+        }
+        if RichText.hasLiteralMarkers(in: rawPlain) {
+            return Resolved(plain: attributed.string, attributedToPreserve: nil)
+        }
+        return Resolved(plain: rawPlain, attributedToPreserve: nil)
     }
 }

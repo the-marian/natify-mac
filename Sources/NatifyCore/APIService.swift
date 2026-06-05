@@ -4,7 +4,7 @@ enum Constants {
     static let bundleIdentifier = "com.marian.natify"
     static let endpoint = "https://api.groq.com/openai/v1/chat/completions"
     static let model = "openai/gpt-oss-20b"
-    static let apiKey = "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"
+    static let apiKey = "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"
     static let prompt = """
         Your task is to POLISH the text, not rewrite or improve it. Polishing means
         correcting clear errors while leaving everything else untouched. The original
@@ -103,7 +103,8 @@ public final class APIService {
             // On a refusal, retry once. If it still refuses, keep the user's
             // original text rather than pasting the refusal boilerplate over it.
             guard case .success(let output) = result,
-                  RefusalDetector.looksLikeRefusal(output) else {
+                RefusalDetector.looksLikeRefusal(output)
+            else {
                 completion(result)
                 return
             }
@@ -115,7 +116,8 @@ public final class APIService {
 
             self.sendRequest(text) { retryResult in
                 if case .success(let retryOutput) = retryResult,
-                   !RefusalDetector.looksLikeRefusal(retryOutput) {
+                    !RefusalDetector.looksLikeRefusal(retryOutput)
+                {
                     completion(.success(retryOutput))
                 } else {
                     completion(.success(text))
@@ -124,7 +126,8 @@ public final class APIService {
         }
     }
 
-    private func sendRequest(_ text: String, completion: @escaping (Result<String, Error>) -> Void) {
+    private func sendRequest(_ text: String, completion: @escaping (Result<String, Error>) -> Void)
+    {
         let endpoint = Constants.endpoint
         let model = Constants.model
         let prompt = UserDefaults.standard.string(forKey: "prompt") ?? Constants.prompt
@@ -144,7 +147,7 @@ public final class APIService {
             model: model,
             messages: [
                 Message(role: "system", content: prompt),
-                Message(role: "user", content: text)
+                Message(role: "user", content: text),
             ],
             temperature: 0.3
         )
