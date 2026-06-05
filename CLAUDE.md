@@ -24,7 +24,16 @@ swift build -c release
 # Create debug .app bundle
 ./build.sh debug
 
-# Create a build shareable with other Macs (ad-hoc signature, no hardened runtime)
+# Create a universal binary (arm64 + x86_64) that also runs on Intel Macs
+UNIVERSAL=1 ./build.sh
+
+# Create a single-arch build (smaller, but you match it to the CPU yourself)
+ARCH=x86_64 ./build.sh   # Intel only
+ARCH=arm64 ./build.sh    # Apple Silicon only
+
+# Create a build shareable with other Macs (ad-hoc signature, no hardened
+# runtime). ADHOC implies UNIVERSAL, so the distribution zip runs on both
+# Apple Silicon and Intel.
 ADHOC=1 ./build.sh
 
 # Run the app bundle
@@ -113,6 +122,6 @@ the executable needs (`AccessibilityManager`, `MenuBarController`,
 
 ## Requirements
 
-- macOS 13+, arm64 (Swift Package Manager, no Xcode project file)
+- macOS 13+ (Apple Silicon or Intel via a universal build; see `UNIVERSAL=1`/`ADHOC=1` above), Swift Package Manager, no Xcode project file
 - Accessibility permission is required at runtime; the app prompts and polls until granted. Build with the stable `Natify Self-Signed` identity (`./create-signing-cert.sh`) so the grant survives rebuilds; otherwise the ad-hoc fallback forces a re-grant each build.
 - No sandboxing — the `CGEvent` tap and Accessibility API require an un-sandboxed process

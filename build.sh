@@ -7,6 +7,29 @@ APP_BUNDLE="$BUILD_DIR/$PRODUCT.app"
 CONFIGURATION="${1:-release}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Architecture selection. By default `swift build` targets only the host arch
+# (arm64 on this Mac), which won't launch on Intel. UNIVERSAL=1 builds a fat
+# binary (arm64 + x86_64) that runs on both. ADHOC=1 is the build shared with
+# other Macs, so it implies universal — there's no point sending an arm64-only
+# zip to someone who might be on Intel.
+#
+# We can't use `swift build --arch arm64 --arch x86_64`: that multi-arch path
+# routes through full Xcode's xcbuild, which a Command Line Tools install lacks
+# (same constraint run-tests.sh works around). Instead each slice is built on its
+# own with the native build system and the slices are stitched together by lipo.
+ARCHS=()
+ARCH_DESC="host"
+if [ "${UNIVERSAL:-0}" = "1" ] || [ "${ADHOC:-0}" = "1" ]; then
+    ARCHS=(arm64 x86_64)
+    ARCH_DESC="universal (arm64 + x86_64)"
+elif [ -n "${ARCH:-}" ]; then
+    # A single explicit slice: ARCH=x86_64 for an Intel-only build, or
+    # ARCH=arm64 to force Apple Silicon. Smaller than universal, but you have to
+    # match the artifact to the recipient's CPU yourself.
+    ARCHS=("$ARCH")
+    ARCH_DESC="$ARCH"
+fi
+
 # Gate the build on the test suite so a regression can't be bundled. Set
 # SKIP_TESTS=1 to bypass (e.g. a quick local build). `set -e` aborts on failure.
 if [ "${SKIP_TESTS:-0}" != "1" ]; then
@@ -16,16 +39,40 @@ else
     echo "Skipping tests (SKIP_TESTS=1)."
 fi
 
-echo "Building $PRODUCT ($CONFIGURATION)..."
-
-swift build -c "$CONFIGURATION"
-
-echo "Creating .app bundle..."
+echo "Building $PRODUCT ($CONFIGURATION, $ARCH_DESC)..."
 
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources"
 
-cp "$BUILD_DIR/$CONFIGURATION/$PRODUCT" "$APP_BUNDLE/Contents/MacOS/$PRODUCT"
+DEST="$APP_BUNDLE/Contents/MacOS/$PRODUCT"
+
+if [ ${#ARCHS[@]} -eq 0 ]; then
+    # Host-arch build: native build system, product copied straight across.
+    # --show-bin-path reports the dir the build just populated, so we never
+    # hardcode .build/<config>/.
+    swift build -c "$CONFIGURATION"
+    cp "$(swift build -c "$CONFIGURATION" --show-bin-path)/$PRODUCT" "$DEST"
+else
+    # One or more explicit slices, each built on its own (the native build
+    # system handles single-arch cross builds; the multi-arch `swift build
+    # --arch a --arch b` path needs full Xcode's xcbuild, which we avoid).
+    SLICES=()
+    for slice in "${ARCHS[@]}"; do
+        echo "  building $slice slice..."
+        swift build -c "$CONFIGURATION" --arch "$slice"
+        SLICES+=("$(swift build -c "$CONFIGURATION" --arch "$slice" --show-bin-path)/$PRODUCT")
+    done
+    if [ ${#SLICES[@]} -eq 1 ]; then
+        # Single arch — nothing to merge.
+        cp "${SLICES[0]}" "$DEST"
+    else
+        echo "  merging slices with lipo..."
+        lipo -create "${SLICES[@]}" -output "$DEST"
+    fi
+fi
+
+echo "Creating .app bundle..."
+
 cp "Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 
 chmod +x "$APP_BUNDLE/Contents/MacOS/$PRODUCT"

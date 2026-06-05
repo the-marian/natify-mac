@@ -1,6 +1,6 @@
 # Installing Natify
 
-macOS 13+, Apple Silicon.
+macOS 13+, Apple Silicon or Intel.
 
 1. Unzip and move `Natify.app` to `/Applications`.
 2. Run this once to allow it (it's not signed by Apple):
