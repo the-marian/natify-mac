@@ -77,64 +77,60 @@ public class AccessibilityManager {
         // also identifies the app as Chromium, whose AX write is a no-op (see below).
         let isChromium = enableManualAccessibility(app)
 
-        // Fast path: read the selection straight from the focused AX element. When
-        // that element is usable, we keep it so the AX write paths can run.
+        // Read the focused element up front; we keep it for the plain-text
+        // native-AX write path (browsers/Electron return nil here and fall to paste).
         var axElement: AXUIElement?
-        var selection: String?
-
         if let element = focusedElement(from: app) {
             logEvent("Focused element role: \(elementRole(element))")
-            if let text = selectedText(from: element) {
-                axElement = element
-                selection = text
-            } else {
-                logEvent("• kAXSelectedTextAttribute returned no string on the focused element.")
-            }
+            axElement = element
         } else {
-            logEvent("• Could not read focused UI element (kAXFocusedUIElementAttribute). Will try ⌘C clipboard capture.")
+            logEvent("• Could not read focused UI element (kAXFocusedUIElementAttribute).")
         }
 
-        // Fallback: capture the selection by synthesising ⌘C and reading the
-        // clipboard. Works in browsers/Electron where AX read fails. Since AX is
-        // not usable here, force the paste path for the write by clearing axElement.
-        if selection == nil || selection!.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            axElement = nil
-            if let text = selectedTextViaClipboard() {
-                logEvent("✓ Captured selection via ⌘C (\(text.count) chars).")
-                selection = text
+        // Capture the selection by synthesising ⌘C. Unlike kAXSelectedTextAttribute
+        // (plain text only), the clipboard carries the app's rich flavours (RTF/HTML)
+        // — the only way to see, and later restore, lists, bold, underline, and
+        // links. We read both the plain string (for the LLM) and an attributed
+        // string (to re-apply formatting after the rewrite). Falls back to the AX
+        // selected-text string if the copy yields nothing.
+        var plain: String
+        var attributed: NSAttributedString?
+        if let captured = captureSelectionViaClipboard(),
+           !captured.plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            logEvent("✓ Captured selection via ⌘C (\(captured.plain.count) chars).")
+            let resolved = SelectionInput.resolve(rawPlain: captured.plain, attributed: captured.attributed)
+            plain = resolved.plain
+            attributed = resolved.attributedToPreserve
+            if attributed != nil {
+                logEvent("• Rich formatting detected — preserving it on write-back.")
             }
-        }
-
-        guard let selectedText = selection,
-              !selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else {
-            logEvent("✗ No selection could be read (AX and ⌘C both empty). Is any text actually selected?")
+        } else if let element = axElement, let text = selectedText(from: element),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            logEvent("• ⌘C empty — falling back to kAXSelectedTextAttribute string.")
+            plain = text
+        } else {
+            logEvent("✗ No selection could be read (⌘C and AX both empty). Is any text actually selected?")
             NSSound.beep()
             return
         }
 
-        logEvent("✓ Selection (\(selectedText.count) chars): \"\(TextPreview.format(selectedText))\"")
+        logEvent("✓ Selection (\(plain.count) chars): \"\(TextPreview.format(plain))\"")
         logEvent("Sending to API…")
 
-        // Chromium/Electron apps read fine through AX but silently drop the AX
-        // write (returning .success), so they must use the paste path even though
-        // we hold a usable element. WriteStrategy is the single source of truth.
-        let strategy = WriteStrategy.choose(hasUsableAXElement: axElement != nil,
-                                            isChromium: isChromium)
-
+        let originalPlain = plain
         let apiStart = Date()
-        APIService.shared.natify(selectedText) { [weak self] result in
+        APIService.shared.natify(plain) { [weak self] result in
             let apiMs = Date().timeIntervalSince(apiStart) * 1000
             DispatchQueue.main.async {
+                guard let self else { return }
                 switch result {
                 case .success(let natifiedText):
                     logEvent("✓ API returned (\(natifiedText.count) chars) in \(Self.ms(apiMs)): \"\(TextPreview.format(natifiedText))\"")
-                    switch strategy {
-                    case .nativeAX where axElement != nil:
-                        self?.replaceText(in: axElement!, with: natifiedText)
-                    default:
-                        self?.replaceViaPaste(natifiedText)
-                    }
+                    self.writeNatified(natifiedText,
+                                       attributed: attributed,
+                                       originalPlain: originalPlain,
+                                       axElement: axElement,
+                                       isChromium: isChromium)
                     let e2eMs = Date().timeIntervalSince(triggeredAt) * 1000
                     logEvent("⏱ Latency — e2e \(Self.ms(e2eMs)) (Groq API \(Self.ms(apiMs)), local \(Self.ms(e2eMs - apiMs)))")
                 case .failure(let error):
@@ -143,6 +139,45 @@ public class AccessibilityManager {
                 }
             }
         }
+    }
+
+    /// Routes the rewritten text to the correct write path. When the selection
+    /// carried real formatting, we re-apply it to the rewrite and paste rich
+    /// (RTF/HTML) — the Accessibility write can only carry plain text. Otherwise we
+    /// keep the proven plain paths: native AX, or synthetic paste for Chromium /
+    /// when no usable AX element was available.
+    private func writeNatified(_ natified: String,
+                               attributed: NSAttributedString?,
+                               originalPlain: String,
+                               axElement: AXUIElement?,
+                               isChromium: Bool) {
+        if let attributed, shouldReapplyFormatting(originalPlain: originalPlain, natified: natified) {
+            let styled = AttributeTransfer.reapply(attributed, polishedPlain: natified)
+            replaceViaRichPaste(styled)
+            return
+        }
+
+        // Chromium/Electron apps read fine through AX but silently drop the AX
+        // write (returning .success), so they must use the paste path even though
+        // we hold a usable element. WriteStrategy is the single source of truth.
+        let strategy = WriteStrategy.choose(hasUsableAXElement: axElement != nil,
+                                            isChromium: isChromium)
+        switch strategy {
+        case .nativeAX where axElement != nil:
+            replaceText(in: axElement!, with: natified)
+        default:
+            replaceViaPaste(natified)
+        }
+    }
+
+    /// Guards the formatting transfer against a wildly divergent rewrite (a refusal
+    /// that slipped through, or a full rephrase): if the lengths differ by more than
+    /// 3×, the diff-based attribute mapping would be meaningless, so we paste plain.
+    private func shouldReapplyFormatting(originalPlain: String, natified: String) -> Bool {
+        let o = originalPlain.utf16.count
+        let n = natified.utf16.count
+        guard o > 0, n > 0 else { return false }
+        return Double(max(o, n)) / Double(min(o, n)) <= 3.0
     }
 
     /// Formats a millisecond duration for the log: "842 ms" or "1.23 s".
@@ -173,10 +208,18 @@ public class AccessibilityManager {
         return result == .success
     }
 
+    /// A selection captured off the pasteboard: the plain text plus, when the app
+    /// supplied a rich flavour (RTF/HTML), an attributed string carrying its
+    /// formatting.
+    private struct ClipboardSelection {
+        let plain: String
+        let attributed: NSAttributedString?
+    }
+
     /// Captures the current selection by synthesising ⌘C and reading the
     /// pasteboard, then restores the previous clipboard. Returns nil if the copy
     /// produced nothing (no selection, or the app didn't respond in time).
-    private func selectedTextViaClipboard() -> String? {
+    private func captureSelectionViaClipboard() -> ClipboardSelection? {
         logEvent("→ ⌘C clipboard capture…")
         let pasteboard = NSPasteboard.general
         let saved = pasteboard.string(forType: .string)
@@ -191,18 +234,23 @@ public class AccessibilityManager {
         // sitting out up to a full coarse interval — the poll granularity is pure
         // added latency on the Chrome/Electron ⌘C path. The spin is bounded by the
         // 400 ms deadline and only runs for the handful of ms the copy takes.
-        var copied: String?
+        var changed = false
         let deadline = Date().addingTimeInterval(0.4)
         while Date() < deadline {
             if pasteboard.changeCount != beforeCount {
-                copied = pasteboard.string(forType: .string)
+                changed = true
                 break
             }
             usleep(2_000) // 2 ms
         }
 
-        if copied == nil {
+        let result: ClipboardSelection?
+        if changed {
+            result = ClipboardSelection(plain: pasteboard.string(forType: .string) ?? "",
+                                        attributed: readAttributedString(from: pasteboard))
+        } else {
             logEvent("• ⌘C produced no clipboard change within 400 ms.")
+            result = nil
         }
 
         // Restore the user's original clipboard.
@@ -210,7 +258,55 @@ public class AccessibilityManager {
         if let saved {
             pasteboard.setString(saved, forType: .string)
         }
-        return copied
+        return result
+    }
+
+    /// Reads the richest attributed-string representation the pasteboard offers
+    /// (RTFD/RTF/HTML), normalised so list markers live in the list attribute rather
+    /// than the text (see `RichText.normalizedForEditing`); nil if it only holds
+    /// plain text. The text-system conversions are backed by WebKit and must run on
+    /// the main thread, so we hop there when needed.
+    private func readAttributedString(from pasteboard: NSPasteboard) -> NSAttributedString? {
+        let work: () -> NSAttributedString? = {
+            guard let raw = pasteboard.readObjects(forClasses: [NSAttributedString.self], options: nil)?.first as? NSAttributedString else {
+                return nil
+            }
+            return RichText.normalizedForEditing(raw)
+        }
+        return Thread.isMainThread ? work() : DispatchQueue.main.sync(execute: work)
+    }
+
+    /// Replaces the current selection with formatted text by writing RTF, HTML, and
+    /// plain flavours to the pasteboard and synthesising ⌘V — every target app then
+    /// picks the richest flavour it understands (RTF for Notes/Mail/TextEdit, HTML
+    /// for browsers/Electron, plain as the floor). Restores the prior clipboard.
+    private func replaceViaRichPaste(_ attributed: NSAttributedString) {
+        logEvent("→ Rich paste: writing RTF + HTML + plain to clipboard and sending ⌘V.")
+        let pasteboard = NSPasteboard.general
+        let saved = pasteboard.string(forType: .string)
+
+        let fullRange = NSRange(location: 0, length: attributed.length)
+        let rtf = try? attributed.data(from: fullRange,
+                                       documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+        let html = try? attributed.data(from: fullRange,
+                                        documentAttributes: [.documentType: NSAttributedString.DocumentType.html])
+
+        pasteboard.clearContents()
+        pasteboard.declareTypes([.rtf, .html, .string], owner: nil)
+        if let rtf { pasteboard.setData(rtf, forType: .rtf) }
+        if let html { pasteboard.setData(html, forType: .html) }
+        pasteboard.setString(attributed.string, forType: .string)
+
+        sendCommandKey(CGKeyCode(kVK_ANSI_V))
+        logEvent("✓ ⌘V posted (rich). (If formatting is lost, the app may have taken the plain flavour.)")
+
+        // Restore the user's clipboard once the paste has had time to land.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            pasteboard.clearContents()
+            if let saved {
+                pasteboard.setString(saved, forType: .string)
+            }
+        }
     }
 
     private func elementRole(_ element: AXUIElement) -> String {

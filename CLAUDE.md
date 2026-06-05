@@ -88,7 +88,13 @@ the executable needs (`AccessibilityManager`, `MenuBarController`,
 
 **Global hotkey** (`GlobalHotkeyMonitor.swift`): Uses a `CGEvent.tapCreate` session-level event tap (not `NSEvent` monitors, which don't fire system-wide). The tap auto-re-enables itself if macOS disables it due to timeout or user input. `HotkeyManager.swift` owns the monitor lifecycle and reads the shortcut from `UserDefaults` (`shortcutKeyCode` / `shortcutModifierRaw`).
 
-**Text replacement** (`AccessibilityManager.swift`): Tries `kAXSelectedTextAttribute` for a direct in-place replacement first. Falls back to `replaceViaFullValue` for apps that don't support that attribute — reads the full `kAXValueAttribute`, splices in the replacement by the `kAXSelectedTextRangeAttribute` CFRange, then repositions the cursor.
+**Text capture & replacement** (`AccessibilityManager.swift`): The selection is captured via synthetic ⌘C (`captureSelectionViaClipboard`) rather than `kAXSelectedTextAttribute`, because the clipboard carries the app's *rich* flavours (RTF/HTML) that the Accessibility API can't expose — this is what lets lists, bold, underline, and links be preserved. It reads both the plain string (sent to the LLM) and an `NSAttributedString` (via `readObjects(forClasses: [NSAttributedString.self])`, HTML-backed so it runs on the main thread). The captured attributed string is then passed through `RichText.normalizedForEditing` (an RTF round-trip): an HTML clipboard bakes list markers into the *text* (`"\t1\tFirst\n\t2\t…"`), and sending those to the LLM lets them be renumbered/dropped and then collide with the list's own auto-marker on paste (the "3. • 3." corruption). RTF is macOS's native rich form and keeps the marker in the `NSTextList` attribute, not the text, so the marker is regenerated at render time and can never double. If ⌘C yields nothing it falls back to the `kAXSelectedTextAttribute` string.
+
+`SelectionInput.resolve` then makes two *independent* decisions from the capture: (1) **what the LLM sees** — whenever an attributed flavour exists, its (already-normalized) `.string` is the input, never the raw pasteboard plain string, because only the normalized text has the literal Notes markers stripped; (2) **whether to preserve formatting** on write-back, gated separately on `RichFormatting.hasMeaningful`. Keeping these separate is essential: a single Notes list item has its marker as literal text with *no* real `NSTextList`, so `hasMeaningful` is false — yet its text must still be the marker-stripped version, or the "3. • 3." corruption returns for exactly the lists this pipeline protects.
+
+**Formatting preservation**: The LLM only ever sees plain text — it never edits markup. When the selection carried meaningful formatting (`RichFormatting.hasMeaningful`: a list, bold/italic, underline, strikethrough, or link), `AttributeTransfer.reapply` diffs the original vs. polished plain text in UTF-16 units (matching `NSAttributedString` indexing, so emoji map correctly) and copies each retained code unit's attributes onto the rewrite; inserted units inherit their nearest retained neighbour. List numbering lives in the `NSTextList` paragraph attribute, not in the text, so it re-renders on paste. `shouldReapplyFormatting` skips the transfer if the rewrite diverged by more than 3× in length (a refusal or full rephrase). The styled result is written by `replaceViaRichPaste`, which puts RTF + HTML + plain on the pasteboard and synthesises ⌘V so each app takes the richest flavour it understands.
+
+**Plain write paths**: When there's no meaningful formatting, `writeNatified` keeps the proven plain paths — `kAXSelectedTextAttribute` for a direct in-place replacement (native AX), falling back to `replaceViaFullValue` (reads `kAXValueAttribute`, splices by the `kAXSelectedTextRangeAttribute` CFRange via `TextSplice`, repositions the cursor) — or synthetic ⌘V paste for Chromium/Electron and when no usable AX element was read (`WriteStrategy`).
 
 **API** (`APIService.swift`): OpenAI-compatible chat completions. The `endpoint`, `model`, and `apiKey` are hardcoded constants in the `Constants` enum (Groq, `openai/gpt-oss-20b`) and are not user-configurable. Only `prompt` comes from `UserDefaults`.
 
@@ -98,7 +104,7 @@ the executable needs (`AccessibilityManager`, `MenuBarController`,
 
 | Key | Storage | Default |
 |-----|---------|---------|
-| `prompt` | UserDefaults | Grammar/clarity rewrite instruction |
+| `prompt` | UserDefaults | Polish instruction (preserves line breaks/structure) |
 | `shortcutKeyCode` | UserDefaults | `3` (F key) |
 | `shortcutModifierRaw` | UserDefaults | `524288` (⌥) |
 | `endpoint` | Hardcoded (`Constants`) | Groq chat completions URL |
