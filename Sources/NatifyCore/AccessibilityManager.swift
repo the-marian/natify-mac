@@ -343,6 +343,12 @@ public class AccessibilityManager {
     /// Replaces the current selection by writing `text` to the pasteboard and
     /// synthesising ⌘V. Works in apps (browsers, Electron) whose web content is
     /// read-only through the Accessibility API. Restores the prior clipboard.
+    ///
+    /// Plain text only: a contenteditable surface (Chromium/Electron, e.g. Claude)
+    /// strips an HTML flavour's `<br>`/paragraph breaks and smashes the whole thing
+    /// onto one line, whereas the plain string keeps the newlines. We can't beat the
+    /// editor's collapsing of *consecutive* blank lines, but plain is strictly better
+    /// than HTML here.
     private func replaceViaPaste(_ text: String) {
         logEvent("→ Paste fallback: writing to clipboard and sending ⌘V.")
         let pasteboard = NSPasteboard.general
