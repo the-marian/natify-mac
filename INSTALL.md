@@ -2,7 +2,7 @@
 
 macOS 13+, Apple Silicon or Intel.
 
-1. Unzip and move `Natify.app` to `/Applications`.
+1. Open `Natify.dmg` and drag `Natify.app` onto the **Applications** folder.
 2. Run this once to allow it (it's not signed by Apple):
    ```bash
    xattr -cr /Applications/Natify.app

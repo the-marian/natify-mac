@@ -104,26 +104,52 @@ echo ""
 echo "To run: open \"$APP_BUNDLE\""
 
 if [ "${ADHOC:-0}" = "1" ]; then
-    # Package with ditto, not Finder's "Compress" or a generic zip. Plain zips can
-    # drop the executable bit on Contents/MacOS/Natify; the recipient then gets
-    # "Launchd job spawn failed" (RBS error 5 / POSIX 111) because launchd can't
-    # exec a non-executable file. ditto preserves permissions (and the signature).
-    ZIP="$BUILD_DIR/$PRODUCT.zip"
-    echo "Packaging $ZIP (ditto preserves permissions)..."
-    rm -f "$ZIP"
-    ditto -c -k --keepParent "$APP_BUNDLE" "$ZIP"
+    # Package as a drag-to-Applications DMG, the conventional macOS installer. A
+    # DMG is an HFS+ image, so unlike a plain zip it preserves the executable bit
+    # on Contents/MacOS/Natify — the "Launchd job spawn failed" (RBS error 5 /
+    # POSIX 111) failure from a stripped exec bit can't happen. (Quarantine still
+    # applies on download, because the app is only ad-hoc signed, not notarized.)
+    #
+    # The window layout (icon positions, drop link) is matched by the arrow drawn
+    # into Resources/dmg-background.png — regenerate it with
+    # `swift make-dmg-background.swift` if you move the coordinates below.
+    if ! command -v create-dmg >/dev/null 2>&1; then
+        echo "ERROR: create-dmg not found. Install it once with:" >&2
+        echo "    brew install create-dmg" >&2
+        exit 1
+    fi
+
+    # create-dmg images the *contents* of its source folder, so the .app has to
+    # sit alone in a staging dir — pointing it at the bundle itself would copy
+    # Contents/ into the DMG root instead of Natify.app.
+    DMG="$BUILD_DIR/$PRODUCT.dmg"
+    STAGING="$BUILD_DIR/dmg-staging"
+    echo "Packaging $DMG with create-dmg..."
+    rm -f "$DMG"
+    rm -rf "$STAGING"
+    mkdir -p "$STAGING"
+    cp -a "$APP_BUNDLE" "$STAGING/"
+    create-dmg \
+        --volname "$PRODUCT" \
+        --background "$SCRIPT_DIR/Resources/dmg-background.png" \
+        --window-pos 200 120 \
+        --window-size 600 400 \
+        --icon-size 100 \
+        --icon "$PRODUCT.app" 150 200 \
+        --hide-extension "$PRODUCT.app" \
+        --app-drop-link 450 200 \
+        "$DMG" \
+        "$STAGING"
+    rm -rf "$STAGING"
 
     echo ""
-    echo "Distribution build ready: $ZIP"
+    echo "Distribution build ready: $DMG"
     echo ""
-    echo "Send that zip. On the other Mac, the recipient should:"
+    echo "Send that .dmg. On the other Mac, the recipient should:"
     echo ""
-    echo "    ditto -x -k Natify.zip /Applications/   # preserves the executable bit"
-    echo "    xattr -cr /Applications/Natify.app      # clears the download quarantine"
+    echo "    open Natify.dmg                          # then drag Natify onto Applications"
+    echo "    xattr -cr /Applications/Natify.app       # clears the download quarantine"
     echo "    open /Applications/Natify.app"
     echo ""
-    echo "Then grant Accessibility access manually in System Settings. If 'open'"
-    echo "still fails with a spawn error, the executable bit was stripped in transit:"
-    echo ""
-    echo "    chmod +x /Applications/Natify.app/Contents/MacOS/Natify"
+    echo "Then grant Accessibility access manually in System Settings."
 fi

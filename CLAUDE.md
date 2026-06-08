@@ -32,8 +32,9 @@ ARCH=x86_64 ./build.sh   # Intel only
 ARCH=arm64 ./build.sh    # Apple Silicon only
 
 # Create a build shareable with other Macs (ad-hoc signature, no hardened
-# runtime). ADHOC implies UNIVERSAL, so the distribution zip runs on both
-# Apple Silicon and Intel.
+# runtime), packaged as a drag-to-Applications .build/Natify.dmg. ADHOC implies
+# UNIVERSAL, so the DMG runs on both Apple Silicon and Intel. Requires the
+# create-dmg tool (brew install create-dmg).
 ADHOC=1 ./build.sh
 
 # Run the app bundle
@@ -55,20 +56,25 @@ re-prompt for Accessibility access after each rebuild. When a grant does go
 stale, Settings has a **Reset Permission** button (runs `tccutil reset` and
 re-requests) as the manual escape hatch.
 
-`ADHOC=1 ./build.sh` produces a bundle for *other* Macs and packages it as
-`.build/Natify.zip` via `ditto`. The `Natify Self-Signed` identity only exists in
-this keychain, and with the hardened runtime (`--options runtime`) macOS rejects
-the launch on any other machine with `RBSRequestErrorDomain Code=5 "Launch
-failed"` (POSIX 111 / "Launchd job spawn failed"). The ad-hoc mode signs with
-`--sign -` and drops the hardened runtime, so the signature validates everywhere.
-Two things still bite recipients: (1) the **executable bit** on
-`Contents/MacOS/Natify` gets stripped by plain zips / chat apps / cloud
-downloads, which *also* produces the error-111 spawn failure — `ditto` packaging
-avoids it, and `chmod +x` restores it; (2) the **quarantine** attribute, cleared
-with `xattr -cr /Applications/Natify.app`. After that they grant Accessibility
-manually. (Warning-free distribution requires a Developer ID cert + notarization,
-which this repo does not set up.) See `INSTALL.md` for the recipient-facing
-steps.
+`ADHOC=1 ./build.sh` produces a bundle for *other* Macs and packages it as a
+drag-to-Applications `.build/Natify.dmg` via `create-dmg` (`brew install
+create-dmg`; the script aborts with that hint if it's missing). The
+`Natify Self-Signed` identity only exists in this keychain, and with the hardened
+runtime (`--options runtime`) macOS rejects the launch on any other machine with
+`RBSRequestErrorDomain Code=5 "Launch failed"` (POSIX 111 / "Launchd job spawn
+failed"). The ad-hoc mode signs with `--sign -` and drops the hardened runtime,
+so the signature validates everywhere. A DMG is an HFS+ image, so it preserves
+the **executable bit** on `Contents/MacOS/Natify` — the other classic source of
+the error-111 spawn failure (a plain zip / chat app / cloud download stripping
+that bit) can't happen, so there's no `chmod +x` step for recipients. What still
+bites them is the **quarantine** attribute, cleared with `xattr -cr
+/Applications/Natify.app`, because the app is ad-hoc signed, not notarized. After
+that they grant Accessibility manually. (Warning-free distribution requires a
+Developer ID cert + notarization, which this repo does not set up.) The DMG
+window layout (icon + Applications drop link) is drawn by
+`Resources/dmg-background.png`, regenerated with `swift make-dmg-background.swift`
+if the `create-dmg` icon coordinates in `build.sh` change. See `INSTALL.md` for
+the recipient-facing steps.
 
 ## Tests
 
