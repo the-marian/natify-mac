@@ -37,41 +37,59 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Accessibility") {
+            Section("Permission") {
                 HStack(spacing: 8) {
                     Circle()
                         .fill(permission.isTrusted ? Color.green : Color.red)
                         .frame(width: 10, height: 10)
                     Text(permission.isTrusted ? "Accessibility access granted" : "Accessibility access required")
+                        .fontWeight(.medium)
                     Spacer()
                     if !permission.isTrusted {
                         Button("Open Accessibility Settings…") {
                             AccessibilityManager.shared.openAccessibilitySettings()
                         }
-                    }
-                    Button("Reset Permission") {
-                        AccessibilityManager.shared.resetPermission()
+                        Button("Reset Permission") {
+                            AccessibilityManager.shared.resetPermission()
+                        }
                     }
                 }
-                Text("If the toggle is already on but this stays red, click Reset Permission (or remove Natify from the list and add it again).")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if !permission.isTrusted {
+                    Text("Natify needs Accessibility access to read the selected text in other apps and paste the rewrite back in place. Turn it on in System Settings; if the toggle is already on but the status stays red, click Reset Permission.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             Section("Keyboard Shortcut") {
                 HStack {
-                    Text("Shortcut:")
+                    Text("Trigger shortcut")
+                    Spacer()
                     ShortcutRecorder(keyCode: $keyCode, modifierRaw: $modifierRaw)
                 }
+                Text("Select text in any app, then press this shortcut to rewrite it in place.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Section("System Prompt") {
                 TextEditor(text: $prompt)
                     .font(.body)
                     .frame(minHeight: 120)
+                HStack {
+                    Text("This instruction is sent to the model with your selected text on every rewrite.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Reset to Default") { prompt = Constants.prompt }
+                        .disabled(prompt == Constants.prompt)
+                }
             }
         }
-        .padding()
+        .formStyle(.grouped)
         .frame(width: 520, height: 440)
         .onAppear { permission.start() }
         .onDisappear { permission.stop() }
