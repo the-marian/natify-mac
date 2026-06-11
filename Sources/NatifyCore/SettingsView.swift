@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Carbon
+import ServiceManagement
 
 /// Polls Accessibility trust on a timer while the Settings window is open so the
 /// indicator reflects grants made in System Settings without a relaunch. Mirrors
@@ -27,6 +28,28 @@ final class PermissionState: ObservableObject {
     }
 }
 
+/// Wraps `SMAppService.mainApp` so Settings can offer a launch-at-login toggle.
+/// Registration fails outside a real .app bundle (e.g. a bare `swift build`
+/// binary), so failures surface in the row's subtitle instead of crashing.
+final class LoginItemState: ObservableObject {
+    @Published var isEnabled = SMAppService.mainApp.status == .enabled
+    @Published var errorMessage: String?
+
+    func setEnabled(_ enable: Bool) {
+        do {
+            if enable {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isEnabled = SMAppService.mainApp.status == .enabled
+    }
+}
+
 struct SettingsView: View {
     @AppStorage("prompt") private var prompt = Constants.prompt
 
@@ -34,63 +57,15 @@ struct SettingsView: View {
     @AppStorage("shortcutModifierRaw") private var modifierRaw = 524_288
 
     @StateObject private var permission = PermissionState()
+    @StateObject private var loginItem = LoginItemState()
 
     var body: some View {
-        Form {
-            Section("Permission") {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(permission.isTrusted ? Color.green : Color.red)
-                        .frame(width: 10, height: 10)
-                    Text(permission.isTrusted ? "Accessibility access granted" : "Accessibility access required")
-                        .fontWeight(.medium)
-                    Spacer()
-                    if !permission.isTrusted {
-                        Button("Open Accessibility Settings…") {
-                            AccessibilityManager.shared.openAccessibilitySettings()
-                        }
-                        Button("Reset Permission") {
-                            AccessibilityManager.shared.resetPermission()
-                        }
-                    }
-                }
-                if !permission.isTrusted {
-                    Text("Natify needs Accessibility access to read the selected text in other apps and paste the rewrite back in place. Turn it on in System Settings; if the toggle is already on but the status stays red, click Reset Permission.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            Section("Keyboard Shortcut") {
-                HStack {
-                    Text("Trigger shortcut")
-                    Spacer()
-                    ShortcutRecorder(keyCode: $keyCode, modifierRaw: $modifierRaw)
-                }
-                Text("Select text in any app, then press this shortcut to rewrite it in place.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Section("System Prompt") {
-                TextEditor(text: $prompt)
-                    .font(.body)
-                    .frame(minHeight: 120)
-                HStack {
-                    Text("This instruction is sent to the model with your selected text on every rewrite.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    Button("Reset to Default") { prompt = Constants.prompt }
-                        .disabled(prompt == Constants.prompt)
-                }
-            }
+        VStack(spacing: 16) {
+            generalCard
+            promptCard
         }
-        .formStyle(.grouped)
-        .frame(width: 520, height: 440)
+        .padding(20)
+        .frame(width: 520, height: 560)
         .onAppear { permission.start() }
         .onDisappear { permission.stop() }
         .onChange(of: keyCode) { _ in
@@ -99,6 +74,147 @@ struct SettingsView: View {
         .onChange(of: modifierRaw) { _ in
             HotkeyManager.shared.updateShortcut(keyCode: keyCode, modifierRaw: modifierRaw)
         }
+    }
+
+    private var generalCard: some View {
+        SettingsCard {
+            SettingsRow(
+                symbol: permission.isTrusted ? "checkmark" : "hand.raised.fill",
+                tint: permission.isTrusted ? .green : .orange,
+                title: "Accessibility access",
+                subtitle: permission.isTrusted
+                    ? "Granted — Natify can read and replace your selection."
+                    : "Required to read the selected text and paste the rewrite back. If the toggle in System Settings is already on but this stays off, click Reset."
+            ) {
+                if permission.isTrusted {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.green)
+                } else {
+                    Button("Reset") {
+                        AccessibilityManager.shared.resetPermission()
+                    }
+                    // Pane-only, like the welcome window's Grant button: the
+                    // requestPermissions() dialog duplicates the deep link.
+                    Button("Grant…") {
+                        AccessibilityManager.shared.openAccessibilitySettings()
+                    }
+                }
+            }
+
+            SettingsDivider()
+
+            SettingsRow(
+                symbol: "keyboard.fill",
+                tint: .blue,
+                title: "Keyboard shortcut",
+                subtitle: "Press it with text selected in any app to rewrite it in place."
+            ) {
+                ShortcutRecorder(keyCode: $keyCode, modifierRaw: $modifierRaw)
+            }
+
+            SettingsDivider()
+
+            SettingsRow(
+                symbol: "power",
+                tint: .purple,
+                title: "Start at login",
+                subtitle: loginItem.errorMessage ?? "Keep Natify ready in the menu bar after a restart."
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { loginItem.isEnabled },
+                    set: { loginItem.setEnabled($0) }
+                ))
+                .toggleStyle(.switch)
+                .labelsHidden()
+            }
+        }
+    }
+
+    private var promptCard: some View {
+        SettingsCard {
+            VStack(alignment: .leading, spacing: 10) {
+                SettingsRow(
+                    symbol: "text.quote",
+                    tint: .teal,
+                    title: "Rewrite instructions",
+                    subtitle: "Sent to the model with your selected text on every rewrite."
+                ) {
+                    Button("Reset to Default") { prompt = Constants.prompt }
+                        .disabled(prompt == Constants.prompt)
+                }
+
+                TextEditor(text: $prompt)
+                    .font(.body)
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .frame(maxHeight: .infinity)
+                    .background(
+                        Color(nsColor: .textBackgroundColor),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08))
+                    )
+                    .padding([.horizontal, .bottom], 14)
+            }
+        }
+    }
+}
+
+/// The grouped-card container shared by the Settings rows — same visual
+/// language as the welcome window's callouts.
+struct SettingsCard<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(spacing: 0) { content }
+            .background(
+                Color.primary.opacity(0.04),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.06))
+            )
+    }
+}
+
+struct SettingsDivider: View {
+    var body: some View {
+        Divider().padding(.leading, 56)
+    }
+}
+
+/// One icon-tile row: colored symbol, title + caption, trailing control.
+struct SettingsRow<Trailing: View>: View {
+    let symbol: String
+    let tint: Color
+    let title: String
+    let subtitle: String
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .fontWeight(.medium)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 12)
+            trailing
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
     }
 }
 
@@ -127,13 +243,7 @@ struct ShortcutRecorder: View {
     }
 
     private var shortcutDisplayString: String {
-        let flags = CGEventFlags(rawValue: UInt64(modifierRaw))
-        var parts = ""
-        if flags.contains(.maskControl) { parts += "⌃" }
-        if flags.contains(.maskAlternate) { parts += "⌥" }
-        if flags.contains(.maskShift) { parts += "⇧" }
-        if flags.contains(.maskCommand) { parts += "⌘" }
-        parts += keyName(for: UInt16(keyCode))
+        let parts = ShortcutDisplay.string(keyCode: keyCode, modifierRaw: modifierRaw)
         return parts.isEmpty ? "Click to set" : parts
     }
 
@@ -181,6 +291,28 @@ struct ShortcutRecorder: View {
             NSEvent.removeMonitor(mouseMonitor)
             self.mouseMonitor = nil
         }
+    }
+}
+
+/// Renders a stored shortcut (key code + modifier flags) as "⌥F"-style text.
+/// Shared by the Settings recorder, the welcome window, and the menu bar hint.
+enum ShortcutDisplay {
+    static func string(keyCode: Int, modifierRaw: Int) -> String {
+        let flags = CGEventFlags(rawValue: UInt64(modifierRaw))
+        var parts = ""
+        if flags.contains(.maskControl) { parts += "⌃" }
+        if flags.contains(.maskAlternate) { parts += "⌥" }
+        if flags.contains(.maskShift) { parts += "⇧" }
+        if flags.contains(.maskCommand) { parts += "⌘" }
+        parts += keyName(for: UInt16(keyCode))
+        return parts
+    }
+
+    static func current() -> String {
+        let defaults = UserDefaults.standard
+        let keyCode = defaults.object(forKey: "shortcutKeyCode") as? Int ?? 3
+        let modifierRaw = defaults.object(forKey: "shortcutModifierRaw") as? Int ?? 524_288
+        return string(keyCode: keyCode, modifierRaw: modifierRaw)
     }
 }
 
@@ -271,7 +403,7 @@ class SettingsWindowController: NSWindowController {
 
     private init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 440),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 560),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false

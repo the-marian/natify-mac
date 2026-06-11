@@ -99,7 +99,7 @@ Swift 5 language mode. Every major object is a singleton (`shared`); the three
 the executable needs (`AccessibilityManager`, `MenuBarController`,
 `HotkeyManager`) are `public`, the rest stay `internal`.
 
-**Startup flow** (`App.swift`): `AppDelegate` initialises `MenuBarController` and checks Accessibility permission. If not granted, it prompts the user and polls every 1 second until TCC grants it — no relaunch required, the event tap picks it up live.
+**Startup flow** (`App.swift`): `AppDelegate` initialises `MenuBarController` and checks Accessibility permission. If not granted, it deliberately does **not** prompt at launch (a system dialog stacked on the welcome window bombarded new users) — it only polls every 1 second until TCC grants it, no relaunch required, the event tap picks it up live. Granting is user-initiated from the welcome window's red "Accessibility access needed" callout or from Settings — both only deep-link the pane via `openAccessibilitySettings()`. They deliberately skip `requestPermissions()`: its system dialog ("Open System Settings" / "Deny") is redundant next to the deep link and stacked a third window on the user. The trade-off is that without ever prompting, a fresh machine may not show a Natify row in the pane, so the callout text tells the user to add it with "+" if missing. The prompt still fires from `resetPermission()` (it recreates the TCC row after a reset) and when the hotkey is pressed without trust.
 
 **Global hotkey** (`GlobalHotkeyMonitor.swift`): Uses a `CGEvent.tapCreate` session-level event tap (not `NSEvent` monitors, which don't fire system-wide). The tap auto-re-enables itself if macOS disables it due to timeout or user input. `HotkeyManager.swift` owns the monitor lifecycle and reads the shortcut from `UserDefaults` (`shortcutKeyCode` / `shortcutModifierRaw`).
 
@@ -113,7 +113,35 @@ the executable needs (`AccessibilityManager`, `MenuBarController`,
 
 **API** (`APIService.swift`): OpenAI-compatible chat completions. The `endpoint`, `model`, and `apiKey` are hardcoded constants in the `Constants` enum (Groq, `openai/gpt-oss-20b`) and are not user-configurable. Only `prompt` comes from `UserDefaults`.
 
-**Settings** (`SettingsView.swift`): SwiftUI form hosted in a plain `NSWindow` via `SettingsWindowController`. `ShortcutHostingView` subclasses `NSHostingView` to forward `⌘X/C/V/A/Z` into SwiftUI text fields (SwiftUI on macOS doesn't handle these by default in an `NSHostingView`). `ShortcutRecorder` uses a local `NSEvent` monitor to capture one key combination and saves it to `@AppStorage`. An **Accessibility** section shows a live green/red trust indicator driven by `PermissionState` (an `ObservableObject` that polls `AccessibilityManager.checkPermissions()` on a 1s timer while the window is open and re-arms the hotkey on a false→true transition), plus **Open Accessibility Settings…** (`openAccessibilitySettings()`) and **Reset Permission** (`resetPermission()` → `tccutil reset` + re-prompt) buttons.
+**Settings** (`SettingsView.swift`): the *only* place configuration happens (the welcome window deliberately duplicates none of it). A SwiftUI card/row layout (`SettingsCard` / `SettingsRow` / `SettingsDivider` — colored icon tile, title + caption, trailing control) hosted in a plain `NSWindow` via `SettingsWindowController`. `ShortcutHostingView` subclasses `NSHostingView` to forward `⌘X/C/V/A/Z` into SwiftUI text fields (SwiftUI on macOS doesn't handle these by default in an `NSHostingView`). `ShortcutRecorder` uses a local `NSEvent` monitor to capture one key combination and saves it to `@AppStorage`. Rows: **Accessibility access** with a live trust indicator driven by `PermissionState` (an `ObservableObject` that polls `AccessibilityManager.checkPermissions()` on a 1s timer while the window is open and re-arms the hotkey on a false→true transition) plus **Grant…** (`openAccessibilitySettings()` pane deep link only — see Startup flow) and **Reset** (`resetPermission()` → `tccutil reset` + re-prompt) buttons; the **shortcut recorder**; a **Start at login** toggle (`LoginItemState` → `SMAppService.mainApp`, registration errors surface in the row subtitle); and the **Rewrite instructions** prompt editor.
+
+**Welcome / onboarding** (`WelcomeView.swift`): Shottr-style discoverability for
+a menu-bar-only app. `WelcomeWindowController` shows an elegant window (hidden
+titlebar, `NSHostingController`-sized) that explains that Natify lives in the
+menu bar and shows the current shortcut, with a "Settings…" button linking to
+the one place things are configured (no inline shortcut/login controls —
+duplicating them confused users). The one exception is the red **"Accessibility
+access needed"** callout with a "Grant Access…" button (pane deep link only —
+see Startup flow for why there's no `requestPermissions()` dialog): since
+launch never prompts, this is where a new user grants access. It is driven by its own `PermissionState` (1s poll while
+the window is open) and disappears live the moment trust is granted —
+`WelcomeWindowController.resizeToFit()` then shrinks the window in place,
+anchored to its top edge. The controller sets `hostingController.sizingOptions
+= []` because AppKit's automatic hosting-view window resizing re-anchors the
+window unpredictably (it jumped on screen when the callout vanished); with it
+off, `show()`/`resizeToFit()` size the window explicitly via
+`sizeThatFits(in:)` (`fittingSize` reads the intrinsic size, which
+`sizingOptions = []` stops reporting).
+`MenuBarController.showMenuBarHint()` additionally anchors a transient
+`NSPopover` (`MenuBarHintView`) to the status item — the "👋 Natify lives here"
+callout, auto-closing after 15s. Both appear on first launch
+(`hasLaunchedBefore` flag) or when Accessibility is missing, and every time the
+user re-opens the running app from Finder/Launchpad/Spotlight
+(`applicationShouldHandleReopen` — without this, clicking the app appears to do
+nothing since there's no Dock icon). Quiet launches (login item, fully set up)
+show neither. The menu also gets a "Welcome to Natify..." item to re-open it.
+`ShortcutDisplay` (in `SettingsView.swift`) renders the stored shortcut as
+"⌥F"-style text for all three surfaces.
 
 ## Settings storage
 
@@ -122,6 +150,7 @@ the executable needs (`AccessibilityManager`, `MenuBarController`,
 | `prompt` | UserDefaults | Polish instruction (preserves line breaks/structure) |
 | `shortcutKeyCode` | UserDefaults | `3` (F key) |
 | `shortcutModifierRaw` | UserDefaults | `524288` (⌥) |
+| `hasLaunchedBefore` | UserDefaults | unset (first launch shows the welcome window) |
 | `endpoint` | Hardcoded (`Constants`) | Groq chat completions URL |
 | `model` | Hardcoded (`Constants`) | `openai/gpt-oss-20b` |
 | `apiKey` | Hardcoded (`Constants`) | Groq API key |

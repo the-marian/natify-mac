@@ -17,22 +17,28 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         _ = MenuBarController.shared
 
+        // Shottr-style onboarding: the app has no Dock icon or main window, so
+        // on the first run (or while Accessibility is still missing) show a
+        // welcome window plus a popover pointing at the menu bar icon. Quiet
+        // launches (login item, fully set up) stay invisible.
+        let defaults = UserDefaults.standard
+        let firstLaunch = !defaults.bool(forKey: "hasLaunchedBefore")
+        defaults.set(true, forKey: "hasLaunchedBefore")
+        if firstLaunch || !AccessibilityManager.shared.checkPermissions() {
+            WelcomeWindowController.shared.show()
+            MenuBarController.shared.showMenuBarHint()
+        }
+
         // The event tap can only be created once the process is trusted for
-        // Accessibility. Register immediately if it already is; otherwise clear any
-        // stale TCC grant and re-prompt, then poll until permission is granted (TCC
-        // grants apply without relaunch, but only a retry picks them up).
-        //
-        // We reset rather than just prompt because an ad-hoc rebuild changes the
-        // binary's code signature, leaving a TCC entry that still shows enabled in
-        // System Settings but no longer matches the running binary — so the toggle
-        // looks on yet `checkPermissions()` returns false and a bare re-prompt does
-        // nothing. `resetPermission()` removes that entry (and re-prompts), which is
-        // what the Settings "Reset Permission" button does. When there is no entry
-        // (first launch) the reset is a harmless no-op before the prompt.
+        // Accessibility. Register immediately if it already is; otherwise just poll
+        // until permission is granted (TCC grants apply without relaunch, but only
+        // a retry picks them up). Deliberately no prompt or TCC reset here: the
+        // welcome window surfaces the missing permission with its own Grant button,
+        // so launch doesn't bombard the user with a second (system) dialog. The
+        // stale-grant escape hatch lives in Settings → Reset.
         if AccessibilityManager.shared.checkPermissions() {
             HotkeyManager.shared.register()
         } else {
-            AccessibilityManager.shared.resetPermission()
             startPermissionPolling()
         }
     }
@@ -45,6 +51,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             timer.invalidate()
             self?.permissionTimer = nil
         }
+    }
+
+    // Fires when the user opens the app again (Finder, Launchpad, Spotlight)
+    // while it's already running — with no Dock icon, "nothing happened" is the
+    // confusing default. Re-show the welcome window and point at the menu bar.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        WelcomeWindowController.shared.show()
+        MenuBarController.shared.showMenuBarHint()
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {

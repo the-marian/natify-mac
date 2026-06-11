@@ -12,8 +12,8 @@ enum Constants {
 
         Rules:
         - Fix grammar, spelling, and punctuation errors.
-        - Fix clarity only where the meaning is genuinely confusing — not to make
-          "better" phrasing.
+        - Fix incorrect prepositions.
+        - Fix clarity only where the meaning is genuinely confusing or incorrect.
         - If sentence doesn't start from the capital letter don't capitalize it.
         - Don't add a period if the original sentence doesn't have one; keep it if it does.
         - Preserve the original tone, register, and voice. Keep casual text casual;
