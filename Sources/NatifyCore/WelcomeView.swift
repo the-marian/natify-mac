@@ -33,22 +33,11 @@ struct WelcomeView: View {
 
     private var header: some View {
         VStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color(red: 0.33, green: 0.45, blue: 0.96),
-                                     Color(red: 0.56, green: 0.33, blue: 0.91)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: 76, height: 76)
-                    .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
-                Image(systemName: "textformat.abc")
-                    .font(.system(size: 34, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
+            // The icns canvas pads the squircle tile to ~80%, so 96 pt here
+            // shows the tile at the 76 pt the old hand-drawn header used.
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 96, height: 96)
             VStack(spacing: 5) {
                 Text("Welcome to Natify")
                     .font(.system(size: 25, weight: .bold, design: .rounded))

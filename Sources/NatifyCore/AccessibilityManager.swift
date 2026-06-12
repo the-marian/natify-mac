@@ -5,9 +5,26 @@ import Carbon.HIToolbox
 public class AccessibilityManager {
     public static let shared = AccessibilityManager()
 
+    /// Set once the process has been observed trusted; lets the next launch tell
+    /// a stale grant (was trusted, now isn't → signature changed under the TCC
+    /// entry) apart from a fresh install that was simply never granted.
+    static let wasTrustedKey = "wasAccessibilityTrusted"
+
     public func checkPermissions() -> Bool {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: false]
-        return AXIsProcessTrustedWithOptions(options as CFDictionary)
+        let trusted = AXIsProcessTrustedWithOptions(options as CFDictionary)
+        if trusted && !UserDefaults.standard.bool(forKey: Self.wasTrustedKey) {
+            UserDefaults.standard.set(true, forKey: Self.wasTrustedKey)
+        }
+        return trusted
+    }
+
+    /// True when a previous run was trusted but this one isn't: the TCC entry
+    /// still shows as enabled in System Settings, yet no longer matches the
+    /// rebuilt binary's signature. Only `resetPermission()` gets out of that
+    /// state — toggling does nothing because the row points at the old signature.
+    public func hasStaleGrant() -> Bool {
+        return !checkPermissions() && UserDefaults.standard.bool(forKey: Self.wasTrustedKey)
     }
 
     public func requestPermissions() {
@@ -40,6 +57,9 @@ public class AccessibilityManager {
         } catch {
             logEvent("✗ tccutil reset failed to launch: \(error.localizedDescription)")
         }
+        // The old grant is gone; don't treat the now-untrusted state as stale
+        // again on the next launch (it would re-reset and re-prompt forever).
+        UserDefaults.standard.set(false, forKey: Self.wasTrustedKey)
         requestPermissions()
     }
 

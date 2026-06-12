@@ -10,7 +10,8 @@ public class MenuBarController {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 
         if let button = statusItem.button {
-            let image = NSImage(systemSymbolName: "textformat.abc", accessibilityDescription: "Natify")
+            let image = NSImage(named: "MenuBarIcon")
+            image?.accessibilityDescription = "Natify"
             image?.isTemplate = true
             button.image = image
         }

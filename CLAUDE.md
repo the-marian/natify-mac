@@ -53,8 +53,9 @@ gives the binary a constant identity, so the macOS Accessibility (TCC) grant
 persists across rebuilds. If the identity is missing, `build.sh` warns and falls
 back to an ad-hoc signature — which changes every build and makes macOS
 re-prompt for Accessibility access after each rebuild. When a grant does go
-stale, Settings has a **Reset Permission** button (runs `tccutil reset` and
-re-requests) as the manual escape hatch.
+stale, the app detects it at the next launch and resets it automatically (see
+Startup flow); Settings also has a **Reset Permission** button (runs `tccutil
+reset` and re-requests) as the manual escape hatch.
 
 `ADHOC=1 ./build.sh` produces a bundle for *other* Macs and packages it as a
 drag-to-Applications `.build/Natify.dmg` via `create-dmg` (`brew install
@@ -99,7 +100,7 @@ Swift 5 language mode. Every major object is a singleton (`shared`); the three
 the executable needs (`AccessibilityManager`, `MenuBarController`,
 `HotkeyManager`) are `public`, the rest stay `internal`.
 
-**Startup flow** (`App.swift`): `AppDelegate` initialises `MenuBarController` and checks Accessibility permission. If not granted, it deliberately does **not** prompt at launch (a system dialog stacked on the welcome window bombarded new users) — it only polls every 1 second until TCC grants it, no relaunch required, the event tap picks it up live. Granting is user-initiated from the welcome window's red "Accessibility access needed" callout or from Settings — both only deep-link the pane via `openAccessibilitySettings()`. They deliberately skip `requestPermissions()`: its system dialog ("Open System Settings" / "Deny") is redundant next to the deep link and stacked a third window on the user. The trade-off is that without ever prompting, a fresh machine may not show a Natify row in the pane, so the callout text tells the user to add it with "+" if missing. The prompt still fires from `resetPermission()` (it recreates the TCC row after a reset) and when the hotkey is pressed without trust.
+**Startup flow** (`App.swift`): `AppDelegate` initialises `MenuBarController` and checks Accessibility permission. If not granted, it deliberately does **not** prompt at launch (a system dialog stacked on the welcome window bombarded new users) — it only polls every 1 second until TCC grants it, no relaunch required, the event tap picks it up live. Granting is user-initiated from the welcome window's red "Accessibility access needed" callout or from Settings — both only deep-link the pane via `openAccessibilitySettings()`. They deliberately skip `requestPermissions()`: its system dialog ("Open System Settings" / "Deny") is redundant next to the deep link and stacked a third window on the user. The trade-off is that without ever prompting, a fresh machine may not show a Natify row in the pane, so the callout text tells the user to add it with "+" if missing. The prompt still fires from `resetPermission()` (it recreates the TCC row after a reset) and when the hotkey is pressed without trust. The one launch-time exception is the **stale-grant auto-reset**: `checkPermissions()` records ever-seen trust in the `wasAccessibilityTrusted` UserDefaults key, and if a launch finds that flag set while trust is now false (`hasStaleGrant()`), a rebuild must have changed the signature under the TCC entry — System Settings shows the toggle ON but it no longer matches the binary, and flipping it does nothing. Launch then calls `resetPermission()` automatically (the old manual fix was remove-and-re-add in System Settings); `resetPermission()` clears the flag so an ungranted relaunch doesn't reset/prompt again.
 
 **Global hotkey** (`GlobalHotkeyMonitor.swift`): Uses a `CGEvent.tapCreate` session-level event tap (not `NSEvent` monitors, which don't fire system-wide). The tap auto-re-enables itself if macOS disables it due to timeout or user input. `HotkeyManager.swift` owns the monitor lifecycle and reads the shortcut from `UserDefaults` (`shortcutKeyCode` / `shortcutModifierRaw`).
 
@@ -151,6 +152,7 @@ show neither. The menu also gets a "Welcome to Natify..." item to re-open it.
 | `shortcutKeyCode` | UserDefaults | `3` (F key) |
 | `shortcutModifierRaw` | UserDefaults | `524288` (⌥) |
 | `hasLaunchedBefore` | UserDefaults | unset (first launch shows the welcome window) |
+| `wasAccessibilityTrusted` | UserDefaults | unset (set once trusted; enables the stale-grant auto-reset at launch) |
 | `endpoint` | Hardcoded (`Constants`) | Groq chat completions URL |
 | `model` | Hardcoded (`Constants`) | `openai/gpt-oss-20b` |
 | `apiKey` | Hardcoded (`Constants`) | Groq API key |

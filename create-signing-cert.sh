@@ -39,12 +39,24 @@ openssl req -x509 -newkey rsa:2048 -nodes \
     -subj "/CN=$IDENTITY" \
     -extensions codesign_ext -config "$TMP/openssl.cnf"
 
-openssl pkcs12 -export -name "$IDENTITY" \
+# OpenSSL 3 defaults to AES/PBKDF2 PKCS12 encryption that macOS's
+# `security import` rejects ("MAC verification failed"); -legacy restores the
+# old algorithms it understands. LibreSSL (/usr/bin/openssl) lacks the flag but
+# already uses the legacy defaults.
+PKCS12_LEGACY=""
+if openssl pkcs12 -help 2>&1 | grep -q -- '-legacy'; then
+    PKCS12_LEGACY="-legacy"
+fi
+# macOS `security import` also rejects PKCS12 files with an *empty* password
+# ("MAC verification failed"), so use a throwaway one — it only protects the
+# temp .p12, which is deleted right after import.
+P12_PASS="natify-temp"
+openssl pkcs12 -export $PKCS12_LEGACY -name "$IDENTITY" \
     -inkey "$TMP/key.pem" -in "$TMP/cert.pem" \
-    -out "$TMP/cert.p12" -passout pass:
+    -out "$TMP/cert.p12" -passout "pass:$P12_PASS"
 
 echo "Importing into login keychain ($KEYCHAIN) and authorizing codesign..."
-security import "$TMP/cert.p12" -k "$KEYCHAIN" -P "" -T /usr/bin/codesign
+security import "$TMP/cert.p12" -k "$KEYCHAIN" -P "$P12_PASS" -T /usr/bin/codesign
 
 echo "Trusting the certificate for code signing (may prompt for your password)..."
 security add-trusted-cert -p codeSign -k "$KEYCHAIN" "$TMP/cert.pem" || \

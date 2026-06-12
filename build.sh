@@ -74,6 +74,8 @@ fi
 echo "Creating .app bundle..."
 
 cp "Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
+cp "Resources/Natify.icns" "$APP_BUNDLE/Contents/Resources/"
+cp "Resources/MenuBarIcon.png" "Resources/MenuBarIcon@2x.png" "$APP_BUNDLE/Contents/Resources/"
 
 chmod +x "$APP_BUNDLE/Contents/MacOS/$PRODUCT"
 
