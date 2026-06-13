@@ -25,18 +25,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let firstLaunch = !defaults.bool(forKey: "hasLaunchedBefore")
         defaults.set(true, forKey: "hasLaunchedBefore")
 
-        // Stale grant after a rebuild: a previous run was trusted, but the new
+        // A stale grant after a rebuild (a previous run was trusted, but the new
         // signature no longer matches the TCC entry — System Settings shows the
-        // toggle ON while AXIsProcessTrusted() says no, and flipping the toggle
-        // doesn't help. The user's only fix was remove-and-re-add in System
-        // Settings; do the equivalent automatically (tccutil reset + re-prompt,
-        // same as Settings → Reset). This is the one case launch is allowed to
-        // prompt: the reset just deleted the row, and only the prompt recreates
-        // it so the user can grant without hunting for the "+" button.
-        if AccessibilityManager.shared.hasStaleGrant() {
-            AccessibilityManager.shared.resetPermission()
-        }
-
+        // toggle ON while AXIsProcessTrusted() says no) is deliberately NOT reset
+        // at launch. The fix (tccutil reset + re-prompt) now runs only when the
+        // user clicks "Grant Access" — see AccessibilityManager.grantAccess().
         if firstLaunch || !AccessibilityManager.shared.checkPermissions() {
             WelcomeWindowController.shared.show()
             MenuBarController.shared.showMenuBarHint()
@@ -47,9 +40,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // until permission is granted (TCC grants apply without relaunch, but only
         // a retry picks them up). Deliberately no prompt here: the welcome window
         // surfaces the missing permission with its own Grant button, so launch
-        // doesn't bombard the user with a second (system) dialog. The one
-        // exception is the stale-grant auto-reset above (which must prompt to
-        // recreate the TCC row); Settings → Reset remains the manual escape hatch.
+        // doesn't bombard the user with a second (system) dialog. The stale-grant
+        // reset (tccutil + re-prompt) now runs from the Grant button, not here;
+        // Settings → Reset remains the manual escape hatch.
         if AccessibilityManager.shared.checkPermissions() {
             HotkeyManager.shared.register()
         } else {

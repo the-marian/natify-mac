@@ -1,5 +1,5 @@
-import SwiftUI
 import AppKit
+import SwiftUI
 
 /// Purely informational, Shottr-style welcome for a menu-bar-only app.
 /// All configuration happens in Settings — the welcome window only links there.
@@ -58,10 +58,12 @@ struct WelcomeView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("One shortcut is all there is")
                     .fontWeight(.semibold)
-                Text("Select text in any app and press **\(shortcut)** — Natify rewrites it right where it is, so it reads naturally.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(
+                    "Select text in any app and press **\(shortcut)** — Natify rewrites it right where it is, so it reads naturally."
+                )
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(14)
@@ -91,19 +93,22 @@ struct WelcomeView: View {
                         Text("Accessibility access needed")
                             .fontWeight(.semibold)
                     }
-                    Text("Turn on Natify under Privacy & Security → Accessibility so it can read and rewrite your selection. If Natify isn't in the list, click + and add it from Applications.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        "Turn on Natify under Privacy & Security → Accessibility so it can read and rewrite your selection."
+                    )
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                // Deliberately no `requestPermissions()` here: its system dialog
-                // ("Natify would like to control…" with Open System Settings /
-                // Deny) is redundant when we deep-link the pane ourselves —
-                // two windows for one action. The cost is that on a machine
-                // where Natify was never prompted the list may lack a Natify
-                // row, hence the "click +" hint above.
+                // `grantAccess()` deep-links the Accessibility pane in the normal
+                // case — no `requestPermissions()` dialog, which is redundant
+                // next to the deep link (two windows for one action). The cost is
+                // that on a machine where Natify was never prompted the list may
+                // lack a Natify row, hence the "click +" hint above. The one time
+                // it does more is a stale grant (rebuild changed the signature):
+                // it then runs tccutil reset + re-prompt to rebuild the TCC row.
                 Button("Grant Access…") {
-                    AccessibilityManager.shared.openAccessibilitySettings()
+                    AccessibilityManager.shared.grantAccess()
                 }
             }
         }
@@ -121,10 +126,18 @@ struct WelcomeView: View {
                 SettingsWindowController.shared.show()
             }
             Spacer()
+            // Stays disabled (greyed out, no Enter-to-dismiss) until Accessibility
+            // is granted, so the window can't be closed before the app can work.
+            // PermissionState polls every second, so it enables live on the grant.
             Button("Got It") {
                 WelcomeWindowController.shared.close()
             }
             .keyboardShortcut(.defaultAction)
+            .disabled(!permission.isTrusted)
+            .help(
+                permission.isTrusted
+                    ? ""
+                    : "Waiting for Accessibility access — grant it above to continue.")
         }
     }
 }
@@ -139,10 +152,12 @@ struct MenuBarHintView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("👋 Natify lives here")
                 .font(.headline)
-            Text("Click this icon for settings. To rewrite text, select it in any app and press \(shortcut).")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                "Click this icon for settings. To rewrite text, select it in any app and press \(shortcut)."
+            )
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("Got It", action: onClose)
@@ -186,8 +201,9 @@ public final class WelcomeWindowController: NSWindowController {
     /// size, so `fittingSize` can't be used.
     private var idealContentSize: NSSize {
         hostingController.sizeThatFits(
-            in: NSSize(width: CGFloat.greatestFiniteMagnitude,
-                       height: CGFloat.greatestFiniteMagnitude)
+            in: NSSize(
+                width: CGFloat.greatestFiniteMagnitude,
+                height: CGFloat.greatestFiniteMagnitude)
         )
     }
 

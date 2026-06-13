@@ -117,10 +117,12 @@ struct SettingsView: View {
                     Button("Reset") {
                         AccessibilityManager.shared.resetPermission()
                     }
-                    // Pane-only, like the welcome window's Grant button: the
-                    // requestPermissions() dialog duplicates the deep link.
+                    // Like the welcome window's Grant button: deep-links the pane
+                    // (the requestPermissions() dialog duplicates it), but first
+                    // clears a stale grant via tccutil if the rebuild signature no
+                    // longer matches the TCC row.
                     Button("Grant…") {
-                        AccessibilityManager.shared.openAccessibilitySettings()
+                        AccessibilityManager.shared.grantAccess()
                     }
                 }
             }
