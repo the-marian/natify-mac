@@ -51,7 +51,8 @@ final class LoginItemState: ObservableObject {
 }
 
 struct SettingsView: View {
-    @AppStorage("prompt") private var prompt = Constants.prompt
+    @AppStorage(RewriteStyle.defaultsKey) private var styleRaw = RewriteStyle.polish.rawValue
+    @State private var prompt = RewriteStyle.current().activePrompt()
 
     @AppStorage("shortcutKeyCode") private var keyCode = 3
     @AppStorage("shortcutModifierRaw") private var modifierRaw = 524_288
@@ -59,20 +60,42 @@ struct SettingsView: View {
     @StateObject private var permission = PermissionState()
     @StateObject private var loginItem = LoginItemState()
 
+    private var style: RewriteStyle {
+        RewriteStyle(rawValue: styleRaw) ?? .polish
+    }
+
     var body: some View {
         VStack(spacing: 16) {
             generalCard
             promptCard
         }
         .padding(20)
-        .frame(width: 520, height: 560)
-        .onAppear { permission.start() }
+        .frame(width: 520, height: 620)
+        .onAppear {
+            permission.start()
+            prompt = style.activePrompt()
+        }
         .onDisappear { permission.stop() }
         .onChange(of: keyCode) { _ in
             HotkeyManager.shared.updateShortcut(keyCode: keyCode, modifierRaw: modifierRaw)
         }
         .onChange(of: modifierRaw) { _ in
             HotkeyManager.shared.updateShortcut(keyCode: keyCode, modifierRaw: modifierRaw)
+        }
+        // The editor shows the prompt of whichever style is selected (the style
+        // can also change from the menu bar submenu), so swap its text on a
+        // style change and persist edits under the selected style's own key.
+        .onChange(of: styleRaw) { _ in
+            prompt = style.activePrompt()
+        }
+        .onChange(of: prompt) { _ in
+            if prompt == style.defaultPrompt {
+                // Keep unmodified styles on the built-in default so prompt
+                // improvements shipped in updates reach them.
+                UserDefaults.standard.removeObject(forKey: style.promptKey)
+            } else {
+                UserDefaults.standard.set(prompt, forKey: style.promptKey)
+            }
         }
     }
 
@@ -135,13 +158,31 @@ struct SettingsView: View {
         SettingsCard {
             VStack(alignment: .leading, spacing: 10) {
                 SettingsRow(
+                    symbol: "wand.and.stars",
+                    tint: .indigo,
+                    title: "Rewrite style",
+                    subtitle: style.summary
+                ) {
+                    Picker("", selection: $styleRaw) {
+                        ForEach(RewriteStyle.allCases) { style in
+                            Text(style.displayName).tag(style.rawValue)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                }
+
+                SettingsDivider()
+
+                SettingsRow(
                     symbol: "text.quote",
                     tint: .teal,
-                    title: "Rewrite instructions",
-                    subtitle: "Sent to the model with your selected text on every rewrite."
+                    title: "\(style.displayName) instructions",
+                    subtitle: "Sent to the model with your selected text. Each style keeps its own instructions."
                 ) {
-                    Button("Reset to Default") { prompt = Constants.prompt }
-                        .disabled(prompt == Constants.prompt)
+                    Button("Reset to Default") { prompt = style.defaultPrompt }
+                        .disabled(prompt == style.defaultPrompt)
                 }
 
                 TextEditor(text: $prompt)
@@ -403,7 +444,7 @@ class SettingsWindowController: NSWindowController {
 
     private init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 620),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false

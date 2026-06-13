@@ -1,13 +1,14 @@
 import AppKit
 import SwiftUI
 
-public class MenuBarController {
+public class MenuBarController: NSObject {
     public static let shared = MenuBarController()
     private let statusItem: NSStatusItem
     private var hintPopover: NSPopover?
 
-    private init() {
+    private override init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        super.init()
 
         if let button = statusItem.button {
             let image = NSImage(named: "MenuBarIcon")
@@ -29,6 +30,25 @@ public class MenuBarController {
         )
         natifyItem.target = self
         menu.addItem(natifyItem)
+
+        let styleItem = NSMenuItem(title: "Rewrite Style", action: nil, keyEquivalent: "")
+        let styleMenu = NSMenu()
+        for style in RewriteStyle.allCases {
+            let item = NSMenuItem(
+                title: style.displayName,
+                action: #selector(selectStyle(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = style.rawValue
+            item.toolTip = style.summary
+            styleMenu.addItem(item)
+        }
+        // Checkmarks are refreshed each time the submenu opens, so a style
+        // picked in Settings shows up here too.
+        styleMenu.delegate = self
+        styleItem.submenu = styleMenu
+        menu.addItem(styleItem)
 
         menu.addItem(NSMenuItem.separator())
 
@@ -71,6 +91,13 @@ public class MenuBarController {
 
     @objc private func natifyText() {
         AccessibilityManager.shared.natifySelectedText()
+    }
+
+    @objc private func selectStyle(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let style = RewriteStyle(rawValue: raw)
+        else { return }
+        UserDefaults.standard.set(style.rawValue, forKey: RewriteStyle.defaultsKey)
     }
 
     @objc private func openSettings() {
@@ -120,6 +147,15 @@ public class MenuBarController {
         // it never lingers forever if they walk away.
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak popover] in
             popover?.close()
+        }
+    }
+}
+
+extension MenuBarController: NSMenuDelegate {
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        let current = RewriteStyle.current()
+        for item in menu.items {
+            item.state = (item.representedObject as? String) == current.rawValue ? .on : .off
         }
     }
 }

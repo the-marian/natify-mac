@@ -180,4 +180,49 @@ struct APIServiceTests {
         #expect(messages?[1]["role"] == "user")
         #expect(messages?[1]["content"] == "please rewrite me") // user message is the input verbatim
     }
+
+    /// Captures the system prompt the service sends with the current defaults.
+    private func capturedSystemPrompt() async throws -> String {
+        nonisolated(unsafe) var captured: URLRequest?
+        MockURLProtocol.handler = { request in
+            captured = request
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200,
+                                           httpVersion: nil, headerFields: nil)!
+            let body = #"{"choices":[{"message":{"role":"assistant","content":"ok"}}]}"#
+            return (response, Data(body.utf8))
+        }
+        defer { MockURLProtocol.handler = nil }
+
+        let service = APIService(session: MockURLProtocol.makeSession())
+        _ = await natify(service, "input")
+
+        let request = try #require(captured)
+        let json = try JSONSerialization.jsonObject(with: MockURLProtocol.body(of: request)) as? [String: Any]
+        let messages = try #require(json?["messages"] as? [[String: String]])
+        return try #require(messages.first?["content"])
+    }
+
+    @Test("The system prompt follows the selected rewrite style")
+    func systemPromptFollowsSelectedStyle() async throws {
+        let defaults = UserDefaults.standard
+        defaults.set(RewriteStyle.professional.rawValue, forKey: RewriteStyle.defaultsKey)
+        defer { defaults.removeObject(forKey: RewriteStyle.defaultsKey) }
+
+        let prompt = try await capturedSystemPrompt()
+        #expect(prompt == RewriteStyle.professional.defaultPrompt)
+    }
+
+    @Test("A customized prompt for the selected style overrides its default")
+    func customizedStylePromptIsSent() async throws {
+        let defaults = UserDefaults.standard
+        defaults.set(RewriteStyle.natify.rawValue, forKey: RewriteStyle.defaultsKey)
+        defaults.set("my custom natify rules", forKey: RewriteStyle.natify.promptKey)
+        defer {
+            defaults.removeObject(forKey: RewriteStyle.defaultsKey)
+            defaults.removeObject(forKey: RewriteStyle.natify.promptKey)
+        }
+
+        let prompt = try await capturedSystemPrompt()
+        #expect(prompt == "my custom natify rules")
+    }
 }
