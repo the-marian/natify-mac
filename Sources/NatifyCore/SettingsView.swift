@@ -51,7 +51,7 @@ final class LoginItemState: ObservableObject {
 }
 
 struct SettingsView: View {
-    @AppStorage(RewriteStyle.defaultsKey) private var styleRaw = RewriteStyle.polish.rawValue
+    @AppStorage(RewriteStyle.defaultsKey) private var styleRaw = RewriteStyle.fallback.rawValue
     @State private var prompt = RewriteStyle.current().activePrompt()
 
     @AppStorage("shortcutKeyCode") private var keyCode = 3
@@ -160,28 +160,10 @@ struct SettingsView: View {
         SettingsCard {
             VStack(alignment: .leading, spacing: 10) {
                 SettingsRow(
-                    symbol: "wand.and.stars",
-                    tint: .indigo,
-                    title: "Rewrite style",
-                    subtitle: style.summary
-                ) {
-                    Picker("", selection: $styleRaw) {
-                        ForEach(RewriteStyle.allCases) { style in
-                            Text(style.displayName).tag(style.rawValue)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                }
-
-                SettingsDivider()
-
-                SettingsRow(
                     symbol: "text.quote",
                     tint: .teal,
                     title: "\(style.displayName) instructions",
-                    subtitle: "Sent to the model with your selected text. Each style keeps its own instructions."
+                    subtitle: "Sent to the model with your selected text. Pick the active style from the menu bar's Rewrite Style submenu; each style keeps its own instructions."
                 ) {
                     Button("Reset to Default") { prompt = style.defaultPrompt }
                         .disabled(prompt == style.defaultPrompt)

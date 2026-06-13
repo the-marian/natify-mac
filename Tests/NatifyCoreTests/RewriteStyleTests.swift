@@ -13,9 +13,10 @@ struct RewriteStyleTests {
         return defaults
     }
 
-    @Test("Unset style defaults to polish (the pre-styles behavior)")
-    func defaultsToPolish() {
-        #expect(RewriteStyle.current(from: scratchDefaults()) == .polish)
+    @Test("Unset style defaults to the recommended fallback (natify)")
+    func defaultsToFallback() {
+        #expect(RewriteStyle.fallback == .natify)
+        #expect(RewriteStyle.current(from: scratchDefaults()) == .natify)
     }
 
     @Test("A stored style raw value is read back")
@@ -25,11 +26,11 @@ struct RewriteStyleTests {
         #expect(RewriteStyle.current(from: defaults) == .professional)
     }
 
-    @Test("An unrecognized stored value falls back to polish")
+    @Test("An unrecognized stored value falls back to the default")
     func unknownStyleFallsBack() {
         let defaults = scratchDefaults()
         defaults.set("shakespearean", forKey: RewriteStyle.defaultsKey)
-        #expect(RewriteStyle.current(from: defaults) == .polish)
+        #expect(RewriteStyle.current(from: defaults) == RewriteStyle.fallback)
     }
 
     @Test("Polish keeps the legacy prompt key; other styles get their own")

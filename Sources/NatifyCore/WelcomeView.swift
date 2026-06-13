@@ -6,6 +6,7 @@ import SwiftUI
 struct WelcomeView: View {
     @AppStorage("shortcutKeyCode") private var keyCode = 3
     @AppStorage("shortcutModifierRaw") private var modifierRaw = 524_288
+    @AppStorage(RewriteStyle.defaultsKey) private var styleRaw = RewriteStyle.fallback.rawValue
 
     @StateObject private var permission = PermissionState()
 
@@ -17,6 +18,7 @@ struct WelcomeView: View {
         VStack(spacing: 20) {
             header
             shortcutCallout
+            stylePicker
             if !permission.isTrusted {
                 permissionCallout
             }
@@ -29,6 +31,33 @@ struct WelcomeView: View {
         .onChange(of: permission.isTrusted) { _ in
             WelcomeWindowController.shared.resizeToFit()
         }
+    }
+
+    /// Onboarding style chooser — the one place style selection lives now (also
+    /// reachable later from the menu bar's "Rewrite Style" submenu). Each option
+    /// shows what the shared sample below becomes, so the user can see how
+    /// intrusive each style is before picking. Writing `styleRaw` persists the
+    /// choice immediately; the next rewrite reads it.
+    private var stylePicker: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Pick your style")
+                    .fontWeight(.semibold)
+                Text("You write “\(RewriteStyle.exampleBefore)” — here's how each one rewrites it. You can change this anytime from the menu bar.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(RewriteStyle.allCases) { style in
+                StyleOption(
+                    style: style,
+                    isSelected: style.rawValue == styleRaw
+                ) {
+                    styleRaw = style.rawValue
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var header: some View {
@@ -139,6 +168,61 @@ struct WelcomeView: View {
                     ? ""
                     : "Waiting for Accessibility access — grant it above to continue.")
         }
+    }
+}
+
+/// One selectable style card in the onboarding picker: a radio indicator, the
+/// style name (+ a "Default" badge on the recommended one), and the rewritten
+/// `exampleAfter` so the user sees the style's effect at a glance.
+private struct StyleOption: View {
+    let style: RewriteStyle
+    let isSelected: Bool
+    let select: () -> Void
+
+    var body: some View {
+        Button(action: select) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+                    .font(.system(size: 16))
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(style.displayName)
+                            .fontWeight(.semibold)
+                        if style == .natify {
+                            Text("Default")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(
+                                    Color.accentColor.opacity(0.15),
+                                    in: Capsule()
+                                )
+                        }
+                    }
+                    Text("“\(style.exampleAfter)”")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                (isSelected ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.04)),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.06),
+                        lineWidth: isSelected ? 1.5 : 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
     }
 }
 
