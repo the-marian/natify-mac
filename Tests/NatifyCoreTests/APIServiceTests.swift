@@ -4,8 +4,14 @@ import Foundation
 
 @Suite("APIService", .serialized)
 struct APIServiceTests {
-    /// Bridges the callback-based `natify` into async for `await`-style tests.
+    /// Bridges the callback-based `natify` into async, projecting just the text
+    /// so the result-shape assertions stay focused on the success/failure path.
     private func natify(_ service: APIService, _ text: String) async -> Result<String, Error> {
+        await natifyResult(service, text).map(\.text)
+    }
+
+    /// Same bridge, but keeps the full `NatifyResult` (text + provider latency).
+    private func natifyResult(_ service: APIService, _ text: String) async -> Result<NatifyResult, Error> {
         await withCheckedContinuation { continuation in
             service.natify(text) { continuation.resume(returning: $0) }
         }
@@ -19,11 +25,9 @@ struct APIServiceTests {
         }
     }
 
-    @Test("A 2xx response yields the first choice's content")
+    @Test("A 2xx response yields the backend's rewritten text")
     func successReturnsContent() async {
-        MockURLProtocol.handler = okResponse(#"""
-        {"choices":[{"message":{"role":"assistant","content":"rewritten text"}}]}
-        """#)
+        MockURLProtocol.handler = okResponse(#"{"text":"rewritten text"}"#)
         defer { MockURLProtocol.handler = nil }
 
         let service = APIService(session: MockURLProtocol.makeSession())
@@ -47,9 +51,9 @@ struct APIServiceTests {
         #expect(error as? APIError == .httpError(503))
     }
 
-    @Test("Empty choices array maps to APIError.noContent")
-    func emptyChoicesIsNoContent() async {
-        MockURLProtocol.handler = okResponse(#"{"choices":[]}"#)
+    @Test("A missing or empty text field maps to APIError.noContent")
+    func emptyTextIsNoContent() async {
+        MockURLProtocol.handler = okResponse(#"{"text":""}"#)
         defer { MockURLProtocol.handler = nil }
 
         let service = APIService(session: MockURLProtocol.makeSession())
@@ -90,74 +94,14 @@ struct APIServiceTests {
         #expect((error as? URLError)?.code == .notConnectedToInternet)
     }
 
-    @Test("A refusal is retried once, and the retry's content is used when it succeeds")
-    func refusalRetriesAndUsesGoodOutput() async {
-        nonisolated(unsafe) var calls = 0
-        MockURLProtocol.handler = { request in
-            calls += 1
-            let content = calls == 1 ? "I'm sorry, but I can't comply with that." : "rewritten text"
-            let response = HTTPURLResponse(url: request.url!, statusCode: 200,
-                                           httpVersion: nil, headerFields: nil)!
-            let body = #"{"choices":[{"message":{"role":"assistant","content":"\#(content)"}}]}"#
-            return (response, Data(body.utf8))
-        }
-        defer { MockURLProtocol.handler = nil }
-
-        let service = APIService(session: MockURLProtocol.makeSession())
-        let result = await natify(service, "original input")
-
-        #expect(calls == 2)
-        #expect((try? result.get()) == "rewritten text")
-    }
-
-    @Test("A persistent refusal falls back to the original text after one retry")
-    func persistentRefusalReturnsOriginal() async {
-        nonisolated(unsafe) var calls = 0
-        MockURLProtocol.handler = { request in
-            calls += 1
-            let response = HTTPURLResponse(url: request.url!, statusCode: 200,
-                                           httpVersion: nil, headerFields: nil)!
-            let body = #"{"choices":[{"message":{"role":"assistant","content":"I'm sorry, but I can't comply."}}]}"#
-            return (response, Data(body.utf8))
-        }
-        defer { MockURLProtocol.handler = nil }
-
-        let service = APIService(session: MockURLProtocol.makeSession())
-        let result = await natify(service, "original input")
-
-        #expect(calls == 2) // one retry only, no more
-        #expect((try? result.get()) == "original input")
-    }
-
-    @Test("A non-refusal response is returned without any retry")
-    func goodOutputDoesNotRetry() async {
-        nonisolated(unsafe) var calls = 0
-        MockURLProtocol.handler = { request in
-            calls += 1
-            let response = HTTPURLResponse(url: request.url!, statusCode: 200,
-                                           httpVersion: nil, headerFields: nil)!
-            let body = #"{"choices":[{"message":{"role":"assistant","content":"rewritten text"}}]}"#
-            return (response, Data(body.utf8))
-        }
-        defer { MockURLProtocol.handler = nil }
-
-        let service = APIService(session: MockURLProtocol.makeSession())
-        let result = await natify(service, "input")
-
-        #expect(calls == 1)
-        #expect((try? result.get()) == "rewritten text")
-    }
-
-    @Test("The outgoing request has the right URL, method, headers, and body shape")
+    @Test("The outgoing request targets the proxy with the right method, headers, and body")
     func requestIsWellFormed() async throws {
-        // Capture the request the service sends.
         nonisolated(unsafe) var captured: URLRequest?
         MockURLProtocol.handler = { request in
             captured = request
             let response = HTTPURLResponse(url: request.url!, statusCode: 200,
                                            httpVersion: nil, headerFields: nil)!
-            let body = #"{"choices":[{"message":{"role":"assistant","content":"ok"}}]}"#
-            return (response, Data(body.utf8))
+            return (response, Data(#"{"text":"ok"}"#.utf8))
         }
         defer { MockURLProtocol.handler = nil }
 
@@ -168,28 +112,51 @@ struct APIServiceTests {
         #expect(request.url?.absoluteString == Constants.endpoint)
         #expect(request.httpMethod == "POST")
         #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
-        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(Constants.apiKey)")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(Constants.authToken)")
 
         let json = try JSONSerialization.jsonObject(with: MockURLProtocol.body(of: request)) as? [String: Any]
-        #expect(json?["model"] as? String == Constants.model)
-        #expect(json?["temperature"] as? Double == 0.3)
-
-        let messages = json?["messages"] as? [[String: String]]
-        #expect(messages?.count == 2)
-        #expect(messages?[0]["role"] == "system")          // system prompt present
-        #expect(messages?[1]["role"] == "user")
-        #expect(messages?[1]["content"] == "please rewrite me") // user message is the input verbatim
+        #expect(json?["text"] as? String == "please rewrite me")
+        #expect(json?["style"] as? String != nil)
     }
 
-    /// Captures the system prompt the service sends with the current defaults.
-    private func capturedSystemPrompt() async throws -> String {
+    @Test("The X-LLM-Latency-Ms header is parsed into providerLatencyMs")
+    func providerLatencyParsedFromHeader() async throws {
+        MockURLProtocol.handler = { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+                                           headerFields: ["X-LLM-Latency-Ms": "487"])!
+            return (response, Data(#"{"text":"ok"}"#.utf8))
+        }
+        defer { MockURLProtocol.handler = nil }
+
+        let service = APIService(session: MockURLProtocol.makeSession())
+        let result = await natifyResult(service, "input")
+
+        #expect((try? result.get())?.providerLatencyMs == 487)
+    }
+
+    @Test("A missing latency header defaults providerLatencyMs to 0")
+    func providerLatencyDefaultsToZeroWhenHeaderAbsent() async throws {
+        MockURLProtocol.handler = okResponse(#"{"text":"ok"}"#)
+        defer { MockURLProtocol.handler = nil }
+
+        let service = APIService(session: MockURLProtocol.makeSession())
+        let result = await natifyResult(service, "input")
+
+        #expect((try? result.get())?.providerLatencyMs == 0)
+    }
+
+    @Test("The request carries the selected rewrite style")
+    func requestCarriesSelectedStyle() async throws {
+        let defaults = UserDefaults.standard
+        defaults.set(RewriteStyle.professional.rawValue, forKey: RewriteStyle.defaultsKey)
+        defer { defaults.removeObject(forKey: RewriteStyle.defaultsKey) }
+
         nonisolated(unsafe) var captured: URLRequest?
         MockURLProtocol.handler = { request in
             captured = request
             let response = HTTPURLResponse(url: request.url!, statusCode: 200,
                                            httpVersion: nil, headerFields: nil)!
-            let body = #"{"choices":[{"message":{"role":"assistant","content":"ok"}}]}"#
-            return (response, Data(body.utf8))
+            return (response, Data(#"{"text":"ok"}"#.utf8))
         }
         defer { MockURLProtocol.handler = nil }
 
@@ -198,31 +165,6 @@ struct APIServiceTests {
 
         let request = try #require(captured)
         let json = try JSONSerialization.jsonObject(with: MockURLProtocol.body(of: request)) as? [String: Any]
-        let messages = try #require(json?["messages"] as? [[String: String]])
-        return try #require(messages.first?["content"])
-    }
-
-    @Test("The system prompt follows the selected rewrite style")
-    func systemPromptFollowsSelectedStyle() async throws {
-        let defaults = UserDefaults.standard
-        defaults.set(RewriteStyle.professional.rawValue, forKey: RewriteStyle.defaultsKey)
-        defer { defaults.removeObject(forKey: RewriteStyle.defaultsKey) }
-
-        let prompt = try await capturedSystemPrompt()
-        #expect(prompt == RewriteStyle.professional.defaultPrompt)
-    }
-
-    @Test("A customized prompt for the selected style overrides its default")
-    func customizedStylePromptIsSent() async throws {
-        let defaults = UserDefaults.standard
-        defaults.set(RewriteStyle.natify.rawValue, forKey: RewriteStyle.defaultsKey)
-        defaults.set("my custom natify rules", forKey: RewriteStyle.natify.promptKey)
-        defer {
-            defaults.removeObject(forKey: RewriteStyle.defaultsKey)
-            defaults.removeObject(forKey: RewriteStyle.natify.promptKey)
-        }
-
-        let prompt = try await capturedSystemPrompt()
-        #expect(prompt == "my custom natify rules")
+        #expect(json?["style"] as? String == RewriteStyle.professional.rawValue)
     }
 }

@@ -140,21 +140,27 @@ public class AccessibilityManager {
         let originalPlain = plain
         let apiStart = Date()
         APIService.shared.natify(plain) { [weak self] result in
-            let apiMs = Date().timeIntervalSince(apiStart) * 1000
+            let proxyMs = Date().timeIntervalSince(apiStart) * 1000
             DispatchQueue.main.async {
                 guard let self else { return }
                 switch result {
-                case .success(let natifiedText):
-                    logEvent("✓ API returned (\(natifiedText.count) chars) in \(Self.ms(apiMs)): \"\(TextPreview.format(natifiedText))\"")
+                case .success(let response):
+                    let natifiedText = response.text
+                    logEvent("✓ API returned (\(natifiedText.count) chars) in \(Self.ms(proxyMs)): \"\(TextPreview.format(natifiedText))\"")
                     self.writeNatified(natifiedText,
                                        attributed: attributed,
                                        originalPlain: originalPlain,
                                        axElement: axElement,
                                        isChromium: isChromium)
                     let e2eMs = Date().timeIntervalSince(triggeredAt) * 1000
-                    logEvent("⏱ Latency — e2e \(Self.ms(e2eMs)) (Groq API \(Self.ms(apiMs)), local \(Self.ms(e2eMs - apiMs)))")
+                    let localMs = e2eMs - proxyMs
+                    // The proxy round trip (proxyMs) splits into the upstream LLM
+                    // call it reports back and the client↔proxy network leg.
+                    let providerMs = response.providerLatencyMs
+                    let networkMs = max(0, proxyMs - providerMs)
+                    logEvent("⏱ Latency — e2e \(Self.ms(e2eMs)) (proxy \(Self.ms(proxyMs)): provider \(Self.ms(providerMs)) + network \(Self.ms(networkMs)); local \(Self.ms(localMs)))")
                 case .failure(let error):
-                    logEvent("✗ API failed after \(Self.ms(apiMs)): \(error.localizedDescription)")
+                    logEvent("✗ API failed after \(Self.ms(proxyMs)): \(error.localizedDescription)")
                     NSSound.beep()
                 }
             }

@@ -2,28 +2,30 @@ import Foundation
 
 enum Constants {
     static let bundleIdentifier = "com.marian.natify"
-    static let endpoint = "https://api.groq.com/openai/v1/chat/completions"
-    static let model = "openai/gpt-oss-20b"
-    static let apiKey = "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"
+    /// The Natify backend proxy. It holds the system prompts and the LLM
+    /// provider key, picks the prompt from the requested style, and returns the
+    /// rewritten text. The app never talks to the LLM provider directly.
+    static let endpoint = "https://natify-api.marian.fyi/api/v1/rewrite"
+    /// Shared client token the proxy requires (sent as a Bearer token). It only
+    /// grants access to the proxy — not the upstream provider key — and can be
+    /// rotated server-side without shipping a new build.
+    static let authToken = "QSPGH32QkfPVfBrkKKGTTTBjN7Lo4HRwpBiKXFePuKL75NZEKj3wpXXyWZ7S"
 }
 
-struct Message: Codable {
-    let role: String
-    let content: String
+struct RewriteRequest: Codable {
+    let text: String
+    let style: String
 }
 
-struct ChatCompletionRequest: Codable {
-    let model: String
-    let messages: [Message]
-    let temperature: Double
+struct RewriteResponse: Codable {
+    let text: String?
 }
 
-struct ChatCompletionResponse: Codable {
-    let choices: [Choice]
-
-    struct Choice: Codable {
-        let message: Message
-    }
+/// A successful rewrite plus the proxy-measured upstream LLM latency, read from
+/// the `X-LLM-Latency-Ms` response header (0 if the header is somehow missing).
+public struct NatifyResult {
+    public let text: String
+    public let providerLatencyMs: Double
 }
 
 public enum APIError: LocalizedError, Equatable {
@@ -49,42 +51,15 @@ public final class APIService {
         self.session = session
     }
 
-    public func natify(_ text: String, completion: @escaping (Result<String, Error>) -> Void) {
-        sendRequest(text) { [weak self] result in
-            // On a refusal, retry once. If it still refuses, keep the user's
-            // original text rather than pasting the refusal boilerplate over it.
-            guard case .success(let output) = result,
-                RefusalDetector.looksLikeRefusal(output)
-            else {
-                completion(result)
-                return
-            }
+    /// Sends the selection and the user's chosen style to the backend and
+    /// returns the rewritten text together with the proxy-measured upstream LLM
+    /// latency (from the `X-LLM-Latency-Ms` response header, when present).
+    /// Refusal handling now lives in the backend, which retries and falls back
+    /// to the original on a persistent refusal.
+    public func natify(_ text: String, completion: @escaping (Result<NatifyResult, Error>) -> Void) {
+        let style = RewriteStyle.current().rawValue
 
-            guard let self else {
-                completion(.success(text))
-                return
-            }
-
-            self.sendRequest(text) { retryResult in
-                if case .success(let retryOutput) = retryResult,
-                    !RefusalDetector.looksLikeRefusal(retryOutput)
-                {
-                    completion(.success(retryOutput))
-                } else {
-                    completion(.success(text))
-                }
-            }
-        }
-    }
-
-    private func sendRequest(_ text: String, completion: @escaping (Result<String, Error>) -> Void)
-    {
-        let endpoint = Constants.endpoint
-        let model = Constants.model
-        let prompt = RewriteStyle.current().activePrompt()
-        let apiKey = Constants.apiKey
-
-        guard let url = URL(string: endpoint) else {
+        guard let url = URL(string: Constants.endpoint) else {
             completion(.failure(APIError.invalidResponse))
             return
         }
@@ -92,19 +67,10 @@ public final class APIService {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-
-        let body = ChatCompletionRequest(
-            model: model,
-            messages: [
-                Message(role: "system", content: prompt),
-                Message(role: "user", content: text),
-            ],
-            temperature: 0.3
-        )
+        request.setValue("Bearer \(Constants.authToken)", forHTTPHeaderField: "Authorization")
 
         do {
-            request.httpBody = try JSONEncoder().encode(body)
+            request.httpBody = try JSONEncoder().encode(RewriteRequest(text: text, style: style))
         } catch {
             completion(.failure(error))
             return
@@ -132,12 +98,15 @@ public final class APIService {
             }
 
             do {
-                let apiResponse = try JSONDecoder().decode(ChatCompletionResponse.self, from: data)
-                guard let content = apiResponse.choices.first?.message.content else {
+                let apiResponse = try JSONDecoder().decode(RewriteResponse.self, from: data)
+                guard let content = apiResponse.text, !content.isEmpty else {
                     completion(.failure(APIError.noContent))
                     return
                 }
-                completion(.success(content))
+                let providerMs = httpResponse
+                    .value(forHTTPHeaderField: "X-LLM-Latency-Ms")
+                    .flatMap(Double.init) ?? 0
+                completion(.success(NatifyResult(text: content, providerLatencyMs: providerMs)))
             } catch {
                 completion(.failure(error))
             }
