@@ -7,11 +7,19 @@ APP_BUNDLE="$BUILD_DIR/$PRODUCT.app"
 CONFIGURATION="${1:-release}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# DIST=1 produces the distributable, auto-updating bundle: stable self-signed
+# (no hardened runtime, so it launches on other Macs), Sparkle.framework
+# embedded, packaged as both a .zip (for the Sparkle appcast) and a
+# drag-to-Applications .dmg (for first-time manual install). ADHOC=1 is kept as
+# a backward-compatible alias — the old name from before updates were signed
+# with the stable identity.
+if [ "${ADHOC:-0}" = "1" ]; then DIST=1; fi
+
 # Architecture selection. By default `swift build` targets only the host arch
 # (arm64 on this Mac), which won't launch on Intel. UNIVERSAL=1 builds a fat
-# binary (arm64 + x86_64) that runs on both. ADHOC=1 is the build shared with
+# binary (arm64 + x86_64) that runs on both. DIST=1 is the build shared with
 # other Macs, so it implies universal — there's no point sending an arm64-only
-# zip to someone who might be on Intel.
+# build to someone who might be on Intel.
 #
 # We can't use `swift build --arch arm64 --arch x86_64`: that multi-arch path
 # routes through full Xcode's xcbuild, which a Command Line Tools install lacks
@@ -19,7 +27,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # own with the native build system and the slices are stitched together by lipo.
 ARCHS=()
 ARCH_DESC="host"
-if [ "${UNIVERSAL:-0}" = "1" ] || [ "${ADHOC:-0}" = "1" ]; then
+if [ "${UNIVERSAL:-0}" = "1" ] || [ "${DIST:-0}" = "1" ]; then
     ARCHS=(arm64 x86_64)
     ARCH_DESC="universal (arm64 + x86_64)"
 elif [ -n "${ARCH:-}" ]; then
@@ -77,40 +85,121 @@ cp "Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 cp "Resources/Natify.icns" "$APP_BUNDLE/Contents/Resources/"
 cp "Resources/MenuBarIcon.png" "Resources/MenuBarIcon@2x.png" "$APP_BUNDLE/Contents/Resources/"
 
+# Stamp the version into the *bundled* Info.plist (the template in Resources/
+# stays generic). CFBundleShortVersionString is the marketing version from the
+# VERSION file; CFBundleVersion is the monotonic build number Sparkle compares
+# to decide "is this newer?" — git's commit count gives a value that only ever
+# increases, so there's no manual bookkeeping per release.
+SHORT_VERSION="$(tr -d '[:space:]' < "$SCRIPT_DIR/VERSION")"
+BUILD_NUMBER="$(git -C "$SCRIPT_DIR" rev-list --count HEAD 2>/dev/null || echo 1)"
+plutil -replace CFBundleShortVersionString -string "$SHORT_VERSION" "$APP_BUNDLE/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$APP_BUNDLE/Contents/Info.plist"
+echo "Version $SHORT_VERSION (build $BUILD_NUMBER)"
+
+# Embed Sparkle.framework. This happens for *every* bundle, not just dist: the
+# executable links Sparkle with an @executable_path/../Frameworks rpath (see
+# Package.swift), so dyld can't launch the app unless the framework is here.
+# The SPM binary artifact ships a single universal (arm64+x86_64) slice, so it
+# drops in as-is for both host and universal app builds.
+SPARKLE_FW="$SCRIPT_DIR/.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+if [ ! -d "$SPARKLE_FW" ]; then
+    echo "ERROR: Sparkle.framework not found at $SPARKLE_FW" >&2
+    echo "       Run 'swift package resolve' (or any build) first." >&2
+    exit 1
+fi
+echo "Embedding Sparkle.framework..."
+mkdir -p "$APP_BUNDLE/Contents/Frameworks"
+rm -rf "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
+# -a preserves the framework's symlinks (Versions/Current) and exec bits.
+cp -a "$SPARKLE_FW" "$APP_BUNDLE/Contents/Frameworks/"
+
 chmod +x "$APP_BUNDLE/Contents/MacOS/$PRODUCT"
 
 SIGN_IDENTITY="Natify Self-Signed"
-if [ "${ADHOC:-0}" = "1" ]; then
-    # Shareable build for other machines. The "Natify Self-Signed" identity lives
-    # only in this keychain, and combined with the hardened runtime (--options
-    # runtime) macOS rejects the launch on any other Mac with "Launchd job spawn
-    # failed" (RBS error 5 / POSIX 111). An ad-hoc signature references no identity
-    # and validates everywhere; we also omit the hardened runtime. Recipients still
-    # have to clear the quarantine attribute after copying — see the note below.
-    echo "Ad-hoc signing for distribution (ADHOC=1)..."
-    codesign --force --deep --sign - "$APP_BUNDLE"
-elif security find-identity -v -p codesigning 2>/dev/null | grep -q "$SIGN_IDENTITY"; then
+
+# Pick the signing identity and hardened-runtime policy.
+#   - DIST=1: stable identity, NO hardened runtime. The "Natify Self-Signed"
+#     identity lives only in this keychain; combined with the hardened runtime
+#     (--options runtime) macOS rejects the launch on any other Mac with
+#     "Launchd job spawn failed" (RBS error 5 / POSIX 111). Dropping the
+#     hardened runtime lets the (untrusted) self-signed signature launch
+#     elsewhere once quarantine is cleared, while keeping a *stable* identity —
+#     so the Accessibility (TCC) grant, which is keyed to that identity,
+#     survives Sparkle updates instead of breaking every release.
+#   - local dev: stable identity WITH hardened runtime (unchanged).
+#   - no identity: ad-hoc fallback (changes every build → re-grant each rebuild).
+HAVE_IDENTITY=0
+if security find-identity -v -p codesigning 2>/dev/null | grep -q "$SIGN_IDENTITY"; then
+    HAVE_IDENTITY=1
+fi
+
+if [ "${DIST:-0}" = "1" ]; then
+    if [ "$HAVE_IDENTITY" != "1" ]; then
+        echo "ERROR: DIST=1 needs the stable '$SIGN_IDENTITY' identity, which" >&2
+        echo "       isn't in this keychain. Run ./create-signing-cert.sh once." >&2
+        echo "       (A stable identity is what keeps the Accessibility grant" >&2
+        echo "       alive across auto-updates; an ad-hoc dist build would force" >&2
+        echo "       every user to re-grant after each update.)" >&2
+        exit 1
+    fi
+    SIGN_ID="$SIGN_IDENTITY"
+    RUNTIME_OPT=""
+    echo "Signing for distribution: $SIGN_IDENTITY (no hardened runtime)"
+elif [ "$HAVE_IDENTITY" = "1" ]; then
+    SIGN_ID="$SIGN_IDENTITY"
+    RUNTIME_OPT="--options runtime"
     echo "Signing with stable identity: $SIGN_IDENTITY"
-    codesign --force --deep --options runtime --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
 else
+    SIGN_ID="-"
+    RUNTIME_OPT=""
     echo "WARNING: '$SIGN_IDENTITY' not found — falling back to ad-hoc signature."
     echo "         Ad-hoc signatures change every build, so macOS will re-prompt for"
     echo "         Accessibility access after each rebuild. Run ./create-signing-cert.sh"
     echo "         once to create a stable identity and keep the grant across rebuilds."
-    codesign --force --deep --sign - "$APP_BUNDLE" 2>/dev/null || true
 fi
+
+# Sign inside-out: every nested Mach-O before its container, container last.
+# `--deep` is avoided (Apple discourages it and it doesn't reliably reach
+# Sparkle's XPC services). Sparkle's helpers carry their own entitlements, so
+# --preserve-metadata=entitlements keeps them when re-signing with our identity.
+FW="$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
+sign_sparkle_part() {
+    codesign --force --preserve-metadata=entitlements $RUNTIME_OPT --sign "$SIGN_ID" "$1"
+}
+echo "Signing Sparkle.framework (inside-out)..."
+sign_sparkle_part "$FW/Versions/B/XPCServices/Installer.xpc"
+sign_sparkle_part "$FW/Versions/B/XPCServices/Downloader.xpc"
+sign_sparkle_part "$FW/Versions/B/Autoupdate"
+sign_sparkle_part "$FW/Versions/B/Updater.app"
+sign_sparkle_part "$FW"
+
+echo "Signing $PRODUCT.app..."
+codesign --force $RUNTIME_OPT --sign "$SIGN_ID" "$APP_BUNDLE"
 
 echo ""
 echo "Done: $APP_BUNDLE"
 echo ""
 echo "To run: open \"$APP_BUNDLE\""
 
-if [ "${ADHOC:-0}" = "1" ]; then
+if [ "${DIST:-0}" = "1" ]; then
+    # Two artifacts for a release:
+    #   - Natify-<version>.zip  → the archive the Sparkle appcast points at
+    #     (Sparkle's preferred format; ditto preserves symlinks + resource forks
+    #     and enables binary delta updates between versions).
+    #   - Natify.dmg            → the drag-to-Applications installer for the
+    #     first-time manual install (before the app can update itself).
+    ARTIFACTS_DIR="$BUILD_DIR/dist"
+    mkdir -p "$ARTIFACTS_DIR"
+    ZIP="$ARTIFACTS_DIR/$PRODUCT-$SHORT_VERSION.zip"
+    echo "Packaging $ZIP for the appcast..."
+    rm -f "$ZIP"
+    ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP"
+
     # Package as a drag-to-Applications DMG, the conventional macOS installer. A
     # DMG is an HFS+ image, so unlike a plain zip it preserves the executable bit
     # on Contents/MacOS/Natify — the "Launchd job spawn failed" (RBS error 5 /
     # POSIX 111) failure from a stripped exec bit can't happen. (Quarantine still
-    # applies on download, because the app is only ad-hoc signed, not notarized.)
+    # applies on download, because the app is self-signed, not notarized.)
     #
     # The window layout (icon positions, drop link) is matched by the arrow drawn
     # into Resources/dmg-background.png — regenerate it with
@@ -124,7 +213,7 @@ if [ "${ADHOC:-0}" = "1" ]; then
     # create-dmg images the *contents* of its source folder, so the .app has to
     # sit alone in a staging dir — pointing it at the bundle itself would copy
     # Contents/ into the DMG root instead of Natify.app.
-    DMG="$BUILD_DIR/$PRODUCT.dmg"
+    DMG="$ARTIFACTS_DIR/$PRODUCT.dmg"
     STAGING="$BUILD_DIR/dmg-staging"
     echo "Packaging $DMG with create-dmg..."
     rm -f "$DMG"
@@ -145,10 +234,15 @@ if [ "${ADHOC:-0}" = "1" ]; then
     rm -rf "$STAGING"
 
     echo ""
-    echo "Distribution build ready: $DMG"
+    echo "Distribution build ready:"
+    echo "    $ZIP   (Sparkle appcast asset)"
+    echo "    $DMG   (first-time installer)"
     echo ""
-    echo "Send that .dmg. On the other Mac, the recipient should:"
+    echo "Cut a release with ./release.sh, or by hand:"
+    echo "    1. Run generate_appcast on $ARTIFACTS_DIR to sign + build appcast.xml."
+    echo "    2. gh release create v$SHORT_VERSION with the zip, deltas, appcast.xml, dmg."
     echo ""
+    echo "First-time install on another Mac:"
     echo "    open Natify.dmg                          # then drag Natify onto Applications"
     echo "    xattr -cr /Applications/Natify.app       # clears the download quarantine"
     echo "    open /Applications/Natify.app"

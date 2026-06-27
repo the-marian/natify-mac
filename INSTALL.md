@@ -11,3 +11,10 @@ macOS 13+, Apple Silicon or Intel.
    System Settings → Privacy & Security → Accessibility → enable Natify.
 
 Default hotkey: **⌥f** — change it via the menu bar icon.
+
+## Updates
+
+After this first install, Natify keeps itself up to date — it checks daily and
+prompts when a new version is available (or use **Check for Updates…** in the
+menu bar icon). Updates install in place; you don't repeat the steps above, and
+the Accessibility grant carries over.

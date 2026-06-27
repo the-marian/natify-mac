@@ -31,11 +31,17 @@ UNIVERSAL=1 ./build.sh
 ARCH=x86_64 ./build.sh   # Intel only
 ARCH=arm64 ./build.sh    # Apple Silicon only
 
-# Create a build shareable with other Macs (ad-hoc signature, no hardened
-# runtime), packaged as a drag-to-Applications .build/Natify.dmg. ADHOC implies
-# UNIVERSAL, so the DMG runs on both Apple Silicon and Intel. Requires the
-# create-dmg tool (brew install create-dmg).
-ADHOC=1 ./build.sh
+# Create the distributable, auto-updatable build for other Macs: stable
+# self-signed (no hardened runtime), Sparkle embedded, packaged as a
+# .build/dist/Natify-<version>.zip (the Sparkle appcast asset) AND a
+# drag-to-Applications .build/dist/Natify.dmg (first-time install). DIST implies
+# UNIVERSAL. Requires create-dmg (brew install create-dmg). ADHOC=1 is a
+# backward-compatible alias for DIST=1.
+DIST=1 ./build.sh
+
+# Cut + publish a release (build, sign the appcast, push a GitHub Release)
+./release.sh           # release the version in ./VERSION
+./release.sh 1.1       # bump ./VERSION to 1.1, then release
 
 # Run the app bundle
 open .build/Natify.app
@@ -57,25 +63,33 @@ stale, the app detects it at the next launch and resets it automatically (see
 Startup flow); Settings also has a **Reset Permission** button (runs `tccutil
 reset` and re-requests) as the manual escape hatch.
 
-`ADHOC=1 ./build.sh` produces a bundle for *other* Macs and packages it as a
-drag-to-Applications `.build/Natify.dmg` via `create-dmg` (`brew install
-create-dmg`; the script aborts with that hint if it's missing). The
-`Natify Self-Signed` identity only exists in this keychain, and with the hardened
-runtime (`--options runtime`) macOS rejects the launch on any other machine with
+`DIST=1 ./build.sh` produces the bundle for *other* Macs. It signs with the
+stable **`Natify Self-Signed`** identity but **without** the hardened runtime
+(`--options runtime`). The hardened runtime was the old reason the self-signed
+identity couldn't run elsewhere — macOS rejected the launch with
 `RBSRequestErrorDomain Code=5 "Launch failed"` (POSIX 111 / "Launchd job spawn
-failed"). The ad-hoc mode signs with `--sign -` and drops the hardened runtime,
-so the signature validates everywhere. A DMG is an HFS+ image, so it preserves
-the **executable bit** on `Contents/MacOS/Natify` — the other classic source of
-the error-111 spawn failure (a plain zip / chat app / cloud download stripping
-that bit) can't happen, so there's no `chmod +x` step for recipients. What still
-bites them is the **quarantine** attribute, cleared with `xattr -cr
-/Applications/Natify.app`, because the app is ad-hoc signed, not notarized. After
-that they grant Accessibility manually. (Warning-free distribution requires a
-Developer ID cert + notarization, which this repo does not set up.) The DMG
-window layout (icon + Applications drop link) is drawn by
-`Resources/dmg-background.png`, regenerated with `swift make-dmg-background.swift`
-if the `create-dmg` icon coordinates in `build.sh` change. See `INSTALL.md` for
-the recipient-facing steps.
+failed") — so the previous distribution path fell back to an *ad-hoc* signature.
+Ad-hoc changes every build, which is fatal for auto-update: the Accessibility
+(TCC) grant is keyed to the code-signing identity, so each update would break it
+and force a re-grant. Dropping just the hardened runtime keeps the launch working
+on other Macs (an untrusted self-signed signature is still a *valid* signature
+once quarantine is cleared) **and** gives every release the same stable identity,
+so the grant survives Sparkle updates.
+
+The dist build emits two artifacts under `.build/dist/`: a
+`Natify-<version>.zip` (the archive the Sparkle appcast points at; `ditto`
+preserves symlinks + the executable bit and enables binary deltas) and a
+drag-to-Applications `Natify.dmg` for the first manual install (a DMG is HFS+, so
+it can't strip the executable bit). First-time recipients still clear the
+**quarantine** attribute with `xattr -cr /Applications/Natify.app` (the app is
+self-signed, not notarized) and grant Accessibility manually — but **every update
+after that is clean**: Sparkle strips quarantine from updates it installs, and
+the stable identity means no re-grant. (Warning-free *first* install would still
+require a Developer ID cert + notarization, which this repo does not set up.) The
+DMG window layout is drawn by `Resources/dmg-background.png`, regenerated with
+`swift make-dmg-background.swift` if the `create-dmg` icon coordinates in
+`build.sh` change. See `INSTALL.md` for the recipient-facing steps and the
+**Auto-update (Sparkle)** section below for the release flow.
 
 ## Tests
 
@@ -89,6 +103,56 @@ has only the Command Line Tools (no full Xcode), and `swift test` can't locate
 the bundled Swift Testing framework / its `lib_TestingInterop.dylib` on its own.
 The wrapper derives those dirs from `xcode-select -p` and adds the needed `-F` /
 `-rpath` flags (a no-op where `swift test` already works).
+
+## Auto-update (Sparkle)
+
+The app updates itself in place via **Sparkle** (added through SPM, pinned in
+`Package.swift`; the framework is fetched as a prebuilt universal XCFramework).
+Sparkle is a dependency of the **`Natify` executable target only**, never
+`NatifyCore` — that keeps it out of `NatifyCoreTests`, so `./run-tests.sh` /
+`swift test` don't have to locate the framework.
+
+**Wiring.** `UpdaterController` (`Sources/Natify/Updater.swift`) owns an
+`SPUStandardUpdaterController` (created with `startingUpdater: true`, so
+background checks run on the `SUScheduledCheckInterval`). `AppDelegate` retains
+it for the process lifetime and calls `MenuBarController.attachUpdater(_:action:)`
+to point the menu bar's **"Check for Updates…"** item at the controller's
+`checkForUpdates:` action. The item is created with no target/action (so menu
+autoenable disables it) until that call wires it up; targeting the controller
+directly lets Sparkle enable/disable it via `validateMenuItem` while a check is
+in flight. `MenuBarController` lives in `NatifyCore` and can't see Sparkle, hence
+the `attachUpdater` seam. Because Natify is `LSUIElement` (no Dock, usually
+inactive), `UpdaterController` is the `SPUStandardUserDriverDelegate` and calls
+`NSApp.activate(ignoringOtherApps:)` before any update UI so it isn't buried.
+
+**Info.plist keys** (`Resources/Info.plist`): `SUFeedURL` (the appcast on the
+latest GitHub Release), `SUPublicEDKey` (EdDSA public key — the private half is
+in the build machine's login keychain), `SUEnableAutomaticChecks`, and
+`SUScheduledCheckInterval` (86400). `CFBundleShortVersionString` /
+`CFBundleVersion` in the template are placeholders; **`build.sh` stamps the real
+values** with `plutil` from the `VERSION` file and `git rev-list --count HEAD`
+(a monotonic build number Sparkle compares).
+
+**Embedding & signing** (`build.sh`): every bundle (not just dist) copies
+`Sparkle.framework` into `Contents/Frameworks/`, because the executable links it
+with an `@executable_path/../Frameworks` rpath (set in `Package.swift`) and won't
+launch otherwise. Signing is **inside-out** — `Installer.xpc`, `Downloader.xpc`,
+`Autoupdate`, `Updater.app`, then the framework, then the app (no `--deep`, which
+Apple discourages and which doesn't reliably reach the XPC services);
+`--preserve-metadata=entitlements` keeps Sparkle's helper entitlements when
+re-signing with our identity. The hardened-runtime flag is applied on the dev
+path but dropped on `DIST=1` (see Build commands).
+
+**Release flow** (`release.sh`): runs `DIST=1 ./build.sh`, stages the new zip
+into the gitignored `.appcast/` archive dir, runs Sparkle's `generate_appcast`
+(EdDSA-signs each archive from the keychain key and writes/updates `appcast.xml`
+with binary deltas against prior versions), then `gh release create v<version>`
+uploads the zip, deltas, `appcast.xml`, and dmg. Enclosure URLs and `SUFeedURL`
+both use the `releases/latest/download/` path, so every asset resolves to the
+newest release. **The repo's releases must be publicly readable** — Sparkle
+fetches the appcast and archives unauthenticated. One-time setup: run
+`generate_keys` once (writes the EdDSA private key to the keychain; paste its
+public key into `SUPublicEDKey`).
 
 ## Architecture
 
@@ -162,9 +226,11 @@ show neither. The menu also gets a "Welcome to Natify..." item to re-open it.
 | `wasAccessibilityTrusted` | UserDefaults | unset (set once trusted; enables the stale-grant auto-reset at launch) |
 | `endpoint` | Hardcoded (`Constants`) | Natify backend proxy `/api/v1/rewrite` URL |
 | `authToken` | Hardcoded (`Constants`) | Bearer token the proxy requires |
+| `SUFeedURL` / `SUPublicEDKey` / `SUEnableAutomaticChecks` / `SUScheduledCheckInterval` | `Resources/Info.plist` | Sparkle update feed, EdDSA key, daily auto-check (see Auto-update) |
+| version | `VERSION` file + `git rev-list --count HEAD` | `build.sh` stamps `CFBundleShortVersionString` / `CFBundleVersion` into the bundled Info.plist |
 
 ## Requirements
 
-- macOS 13+ (Apple Silicon or Intel via a universal build; see `UNIVERSAL=1`/`ADHOC=1` above), Swift Package Manager, no Xcode project file
+- macOS 13+ (Apple Silicon or Intel via a universal build; see `UNIVERSAL=1`/`DIST=1` above), Swift Package Manager, no Xcode project file
 - Accessibility permission is required at runtime; the app prompts and polls until granted. Build with the stable `Natify Self-Signed` identity (`./create-signing-cert.sh`) so the grant survives rebuilds; otherwise the ad-hoc fallback forces a re-grant each build.
 - No sandboxing — the `CGEvent` tap and Accessibility API require an un-sandboxed process

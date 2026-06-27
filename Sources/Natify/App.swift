@@ -13,9 +13,17 @@ struct NatifyApp {
 
 class AppDelegate: NSObject, NSApplicationDelegate {
     private var permissionTimer: Timer?
+    // Retained for the process lifetime: starts Sparkle's updater and owns the
+    // background check schedule. Wired to the menu bar's "Check for Updates…"
+    // item below.
+    private let updater = UpdaterController()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         _ = MenuBarController.shared
+        MenuBarController.shared.attachUpdater(
+            updater.controller,
+            action: updater.checkForUpdatesAction
+        )
 
         // Shottr-style onboarding: the app has no Dock icon or main window, so
         // on the first run (or while Accessibility is still missing) show a

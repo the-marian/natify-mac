@@ -5,6 +5,10 @@ public class MenuBarController: NSObject {
     public static let shared = MenuBarController()
     private let statusItem: NSStatusItem
     private var hintPopover: NSPopover?
+    // The "Check for Updates…" item is created disabled (no target/action) and
+    // wired to Sparkle's updater controller once the app finishes launching —
+    // Sparkle (which can't be linked into NatifyCore) lives in the executable.
+    private var checkForUpdatesItem: NSMenuItem?
 
     private override init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -76,6 +80,16 @@ public class MenuBarController: NSObject {
         logItem.target = self
         menu.addItem(logItem)
 
+        // No target/action yet → autoenable disables it until attachUpdater()
+        // points it at Sparkle's updater controller.
+        let updatesItem = NSMenuItem(
+            title: "Check for Updates...",
+            action: nil,
+            keyEquivalent: ""
+        )
+        menu.addItem(updatesItem)
+        checkForUpdatesItem = updatesItem
+
         menu.addItem(NSMenuItem.separator())
 
         let quitItem = NSMenuItem(
@@ -87,6 +101,15 @@ public class MenuBarController: NSObject {
         menu.addItem(quitItem)
 
         statusItem.menu = menu
+    }
+
+    /// Wires the "Check for Updates…" item to Sparkle's updater controller.
+    /// Called from the executable target once Sparkle has started, since
+    /// NatifyCore can't reference Sparkle itself. Pointing target/action at the
+    /// controller lets Sparkle auto-enable/disable the item via validateMenuItem.
+    public func attachUpdater(_ target: AnyObject, action: Selector) {
+        checkForUpdatesItem?.target = target
+        checkForUpdatesItem?.action = action
     }
 
     @objc private func natifyText() {

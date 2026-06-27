@@ -14,9 +14,25 @@
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
     <string>1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHumanReadableCopyright</key>
     <string>2026</string>
+
+    <!-- Sparkle auto-update. CFBundleShortVersionString/CFBundleVersion above
+         are placeholders; build.sh stamps the real values from VERSION and the
+         git commit count. The feed lives on the latest GitHub Release; the
+         EdDSA public key verifies every downloaded update (private key is in
+         the build machine's login keychain — see release.sh). -->
+    <key>SUFeedURL</key>
+    <string>https://github.com/the-marian/natify-mac/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>OkHyoj51XD1Nm2yPAyRF9I5wOjKemRn5A9BIej0k3kQ=</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUScheduledCheckInterval</key>
+    <integer>86400</integer>
 </dict>
 </plist>
