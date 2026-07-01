@@ -70,7 +70,7 @@ struct WelcomeView: View {
             VStack(spacing: 5) {
                 Text("Welcome to Natify")
                     .font(.system(size: 25, weight: .bold, design: .rounded))
-                Text("Your writing, polished in place — anywhere on your Mac.")
+                Text("Your writing polished in placed")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
