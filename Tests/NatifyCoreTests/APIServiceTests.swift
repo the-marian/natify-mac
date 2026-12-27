@@ -49,6 +49,23 @@ struct APIServiceTests {
             return
         }
         #expect(error as? APIError == .httpError(503))
+        #expect(error.localizedDescription == "HTTP error 503")
+    }
+
+    @Test("The backend's error message is shown together with the status")
+    func backendErrorMessageShown() async {
+        MockURLProtocol.handler = okResponse(#"{"error":"LLM provider rejected the API key"}"#, status: 502)
+        defer { MockURLProtocol.handler = nil }
+
+        let service = APIService(session: MockURLProtocol.makeSession())
+        let result = await natify(service, "input")
+
+        guard case .failure(let error) = result else {
+            Issue.record("expected failure, got \(result)")
+            return
+        }
+        #expect(error as? APIError == .httpError(502, message: "LLM provider rejected the API key"))
+        #expect(error.localizedDescription == "LLM provider rejected the API key (HTTP 502)")
     }
 
     @Test("A missing or empty text field maps to APIError.noContent")
