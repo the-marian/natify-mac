@@ -21,6 +21,11 @@ struct RewriteResponse: Codable {
     let text: String?
 }
 
+/// The body the backend sends with a non-2xx status.
+struct ErrorResponse: Codable {
+    let error: String
+}
+
 /// A successful rewrite plus the proxy-measured upstream LLM latency, read from
 /// the `X-LLM-Latency-Ms` response header (0 if the header is somehow missing).
 public struct NatifyResult {
@@ -30,13 +35,16 @@ public struct NatifyResult {
 
 public enum APIError: LocalizedError, Equatable {
     case invalidResponse
-    case httpError(Int)
+    /// A non-2xx status, with the backend's explanation when it sent one.
+    case httpError(Int, message: String? = nil)
     case noContent
 
     public var errorDescription: String? {
         switch self {
         case .invalidResponse: return "Invalid response from API"
-        case .httpError(let code): return "HTTP error \(code)"
+        case .httpError(let code, let message):
+            guard let message, !message.isEmpty else { return "HTTP error \(code)" }
+            return "\(message) (HTTP \(code))"
         case .noContent: return "Empty response from API"
         }
     }
@@ -88,7 +96,8 @@ public final class APIService {
             }
 
             guard (200...299).contains(httpResponse.statusCode) else {
-                completion(.failure(APIError.httpError(httpResponse.statusCode)))
+                let message = data.flatMap { try? JSONDecoder().decode(ErrorResponse.self, from: $0) }?.error
+                completion(.failure(APIError.httpError(httpResponse.statusCode, message: message)))
                 return
             }
 
